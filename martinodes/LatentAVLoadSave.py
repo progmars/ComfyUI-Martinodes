@@ -57,6 +57,20 @@ class SaveAVLatent:
         for i, t in enumerate(tensors):
             output_dict[f"latent_{i}"] = t.detach().contiguous()
 
+        dwd_pixels = av_latent.get("dwd_pixels")
+
+        if dwd_pixels is not None:
+            # DWD pixels are normalized to [-1, 1]. Quantize to uint8 for storage.
+            dwd_pixels_u8 = (
+                (dwd_pixels.detach().float().clamp(-1.0, 1.0) + 1.0) * 127.5
+            ).round().to(dtype=torch.uint8, device="cpu").contiguous()
+
+            output_dict["dwd_pixels"] = dwd_pixels_u8
+            print(
+                f"[AVLatent] Saved DWD pixels as uint8: "
+                f"{tuple(dwd_pixels_u8.shape)}"
+            )
+
         # Save purely as safetensors with no metadata
         safetensors.torch.save_file(output_dict, output_path)
 
@@ -115,7 +129,23 @@ class LoadAVLatent:
             if "tensor_count" in data:
                 count = int(data["tensor_count"].item())
                 tensors = [data[f"latent_{i}"].float() for i in range(count)]
-                av_latent["samples"] = tensors[0] if count == 1 else comfy.nested_tensor.NestedTensor(tensors)
+
+                av_latent["samples"] = (
+                    tensors[0]
+                    if count == 1
+                    else comfy.nested_tensor.NestedTensor(tensors)
+                )
+
+            # Restore uint8 DWD pixels to float16 for the in-memory LATENT.
+            if "dwd_pixels" in data:
+                pixels = (
+                    data["dwd_pixels"].to(device="cpu", dtype=torch.float16)
+                    .div_(127.5)
+                    .sub_(1.0)
+                    .contiguous()
+                )
+
+                av_latent["dwd_pixels"] = pixels
 
             return (av_latent, )
 
@@ -146,4 +176,4 @@ class LoadAVLatent:
         files.sort(key=lambda item: item[1], reverse=True)
 
         return [f for f, _ in files]
-            
+

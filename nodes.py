@@ -10,6 +10,7 @@ from .martinodes.LatentAVInfo import LatentAVInfo
 from .martinodes.MediaOverlappingConcatenator import MediaOverlappingConcatenator
 from .martinodes.LatentAVMaskedExtender import LatentAVMaskedExtender
 from .martinodes.LatentAVLoadSave import NonePlugger, SaveAVLatent, LoadAVLatent
+from .martinodes.DWDProcessor import DWDProcessor
 from .martinodes.LatentOverlappingConcatenator import LatentOverlappingConcatenator, LatentListOverlappingConcatenator
 from .martinodes.LatentAVCombiner import LatentAVCombiner
 from .martinodes.LatentAVSplitter import LatentAVSplitter
@@ -39,6 +40,7 @@ NODE_CLASS_MAPPINGS = {
     "MARNonePlugger": NonePlugger,
     "MARSaveAVLatent": SaveAVLatent,
     "MARLoadAVLatent": LoadAVLatent,
+    "MARDWDProcessor": DWDProcessor,
     "MARLatentOverlappingConcatenator": LatentOverlappingConcatenator,
     "MARLatentListOverlappingConcatenator": LatentListOverlappingConcatenator,
     "MARLatentAVCombiner": LatentAVCombiner,
@@ -71,6 +73,7 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "MARNonePlugger": "None plug",
     "MARSaveAVLatent": "Save video+audio latent",
     "MARLoadAVLatent": "Load video+audio latent",
+    "MARDWDProcessor": "Process DWD pixels",
     "MARLatentOverlappingConcatenator": "Concatenate video+audio latents",
     "MARLatentListOverlappingConcatenator": "Concatenate video+audio latent list",
     "MARLatentAVCombiner": "Combine video+audio latent",

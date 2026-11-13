@@ -124,6 +124,8 @@ Currently supports MiniMax H3 only, but was developed with separated configurabl
 
 The requested overlap duration is snapped to latent token counts using the same temporal compression rules as LatentAVMaskedExtender, so overlaps stay aligned with the model's token grid.
 
+When both inputs contain `dwd_pixels`, those pixels are concatenated with the video overlap; if only one input contains them, concatenation fails. Use DWDProcessor on each sampler output first to attach registry-only pixels.
+
 - **Inputs**: `av_latent_1`, `av_latent_2` (both optional; if only one is provided, it is passed through unchanged)
 - **Parameters**: 
   - `video_fps`: Frame rate used to calculate synchronized video and audio token lengths.
@@ -148,6 +150,7 @@ The requested overlap duration is snapped to latent token counts using the same 
 - **Outputs**: `av_latent`
 
 The list concatenator adjusts audio overlap to keep cumulative audio tokens aligned with the accumulated video-frame duration, to compensate for drift caused by model's latent alignment difference between audio/video.
+As with the two-input concatenator, attach DWD pixels to every input with DWDProcessor before concatenation.
 
 ### Extend video+audio latent (LatentAVMaskedExtender)
 Extends a combined video+audio latent by overlapping a selected end of a loaded latent with the target latent. `extend_tail` and `extend_head` place the loaded overlap before the target remainder; `prepend_head` and `prepend_tail` place the target remainder before the loaded overlap.
@@ -241,6 +244,8 @@ Currently supports MiniMax H3 only, aligning start and end offsets to the model'
   - `video_fps`: Frame rate used to calculate synchronized video and audio token lengths (default: `24.0`).
 - **Outputs**: `av_latent`
 
+Returns `None` when the start and end timestamps coincide with `end_offset_from="start"`, or when the aligned video or audio slice is empty. This can be passed as the optional `extendable_latent` to `LatentAVMaskedExtender`.
+
 ### Extract latent token (LatentTokenExtractor)
 Extracts a single temporal video latent token at the given token index. For MiniMax H3, a token covers either 1 or 4 frames (pattern `1,4,4,4,4` per 17-frame chunk). The output latent and `frame_index` can be fed directly into MinimaxH3AnyFrameConditioningInjector. Audio is dropped.
 
@@ -267,6 +272,8 @@ Retrieves information from a combined `av_latent`, while also passing the origin
 ### Save video+audio latent (SaveAVLatent)
 Saves a video+audio latent to the ComfyUI output directory as a `.avlatent` safetensors file.
 
+Embedded `dwd_pixels` are saved as quantized uint8; use DWDProcessor before saving to attach pixels from the piFlow registry.
+
 - **Inputs**: `av_latent`
 - **Parameters**:
   - `filename_prefix`: Output filename prefix, defaulting to `av_latents/latent` in ComfyUI `output` directory.
@@ -277,12 +284,20 @@ Saves a video+audio latent to the ComfyUI output directory as a `.avlatent` safe
 ### Load video+audio latent (LoadAVLatent)
 Loads a previously saved `.avlatent` file. In contrast to other loaders that look for the latents in input/ folder only, this node loads from the ComfyUI output directory and sorts by newest first, thus enabling convenient roundtripping of saved latents.
 
+Saved DWD pixels are restored to the latent as float16, but are not registered with piFlow. Use DWDProcessor before DWD Decode.
+
 The file list is refreshed from the output directory when the node input types are created. You can also refresh it by hitting R in ComfyUI. So, for convenient way of working, generate a video with SaveAVLatent enabled, hit R, select the freshly generated latent and it's ready to be extended.
 
 - **Parameters**: 
   - `file_select`: One of previously saved latents somewhere in the ComfyUI output folder
   - `file_path`: Manually entered path to a latent file (overrides `file_select` and supports linking from a STRING output of another node)
 - **Outputs**: `av_latent`
+
+### Process DWD pixels (DWDProcessor)
+Bridges the latent and the [ComfyUI-piFlow](https://github.com/Lakonik/ComfyUI-piFlow) DWD registry. If the latent has no embedded `dwd_pixels`, it attaches registered pixels when available. If it already has pixels, it registers them for DWD Decode. Place it after sampling and before saving or concatenating, and after loading or concatenating and before DWD Decode. If piFlow is not loaded or no pixels are registered, the latent passes through unchanged with a message.
+
+- **Input**: `av_latent` (video or video+audio latent)
+- **Output**: `av_latent`
 
 ### Pick latent from video (VideoLatentPicker)
 Lists generated videos from the ComfyUI output directory whose path matches a regex, lets you preview and play them, and outputs the path of the latent that was saved together with the selected video. Pairs well with SaveAVLatent's `video_sync_latent_filename_prefix` and LoadAVLatent's `file_path`.

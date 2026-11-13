@@ -192,12 +192,34 @@ def concat_av_latents(video_fps, overlap_duration_seconds, video_overlap_resolve
     video_overlap_tokens = min(video_overlap_tokens, video_1.shape[t_dim_v], video_2.shape[t_dim_v])
     audio_overlap_tokens = min(audio_overlap_tokens, audio_1.shape[t_dim_a], audio_2.shape[t_dim_a])
 
-    combined_v = concat_with_overlap(video_1, video_2, dims_v, t_dim_v, video_overlap_tokens, video_overlap_resolve)
-    combined_a = concat_with_overlap(audio_1, audio_2, dims_a, t_dim_a, audio_overlap_tokens, audio_overlap_resolve)
+    combined_v = concat_with_overlap(
+        video_1, video_2,
+        dims_v, t_dim_v,
+        video_overlap_tokens,
+        video_overlap_resolve
+    )
+
+    combined_a = concat_with_overlap(
+        audio_1, audio_2,
+        dims_a, t_dim_a,
+        audio_overlap_tokens,
+        audio_overlap_resolve
+    )
 
     out_av = av_latent_1.copy()
     out_av["samples"] = type(samples_1)([combined_v, combined_a])
     out_av.pop("noise_mask", None)
+
+    combined_dwd_pixels = concat_dwd_pixels(
+        av_latent_1,
+        av_latent_2,
+        combined_v,
+        video_overlap_resolve,
+        video_model_params,
+    )
+
+    if combined_dwd_pixels is not None:
+        out_av["dwd_pixels"] = combined_dwd_pixels
 
     return out_av
 
@@ -231,4 +253,114 @@ def concat_with_overlap(tensor_1, tensor_2, dims, t_dim, overlap_tokens, resolve
         overlap_part = overlap_1 * (1.0 - alpha) + overlap_2 * alpha
 
     return torch.cat((pre, overlap_part, post), dim=t_dim)
-    
+
+
+def estimate_video_frames(video_tokens, params):
+    min_tokens = params["min_latent_temporal_tokens"]
+    frame_multi = params["frame_multi"]
+    frame_offset = params["frame_offset"]
+
+    if video_tokens <= min_tokens:
+        return frame_offset
+
+    k = (video_tokens - min_tokens) / frame_offset
+    return round(k * frame_multi + frame_offset)
+
+
+def concat_dwd_pixels(
+    latent_1,
+    latent_2,
+    combined_video,
+    video_overlap_resolve,
+    video_model_params,
+):
+    pixels_1 = latent_1.get("dwd_pixels")
+    pixels_2 = latent_2.get("dwd_pixels")
+
+    # Neither input has DWD data: ordinary latent concatenation.
+    if pixels_1 is None and pixels_2 is None:
+        return
+
+    # Both inputs must have DWD data to produce a complete result.
+    if pixels_1 is None or pixels_2 is None:
+        raise RuntimeError(
+            "[DWD CONCAT] Only one input latent has DWD pixels. "
+            "Cannot produce a complete DWD result."
+        )
+
+    # DWD pixel layout: (F, H, W, C)
+    if pixels_1.ndim != 4 or pixels_2.ndim != 4:
+        raise RuntimeError(
+            f"[DWD CONCAT] Expected (F,H,W,C) tensors, got "
+            f"{tuple(pixels_1.shape)} and {tuple(pixels_2.shape)}"
+        )
+
+    if pixels_1.shape[1:] != pixels_2.shape[1:]:
+        raise RuntimeError(
+            f"[DWD CONCAT] Incompatible pixel dimensions: "
+            f"{tuple(pixels_1.shape)} vs {tuple(pixels_2.shape)}"
+        )
+
+    pixels_2 = pixels_2.to(
+        device=pixels_1.device,
+        dtype=pixels_1.dtype,
+    )
+
+    # Determine frame overlap from latent temporal dimensions.
+    video_1 = latent_1["samples"].unbind()[0]
+    video_2 = latent_2["samples"].unbind()[0]
+
+    video_tokens_1 = video_1.shape[2]
+    video_tokens_2 = video_2.shape[2]
+    combined_video_tokens = combined_video.shape[2]
+
+    frames_1 = estimate_video_frames(video_tokens_1, video_model_params)
+    frames_2 = estimate_video_frames(video_tokens_2, video_model_params)
+    combined_frames = estimate_video_frames(
+        combined_video_tokens, video_model_params
+    )
+
+    pixel_overlap = (
+        pixels_1.shape[0] + pixels_2.shape[0] - combined_frames
+    )
+
+    if pixel_overlap < 0 or pixel_overlap > min(
+        pixels_1.shape[0], pixels_2.shape[0]
+    ):
+        raise RuntimeError(
+            f"[DWD CONCAT] Invalid pixel overlap: {pixel_overlap}. "
+            f"Input frames: {pixels_1.shape[0]} + {pixels_2.shape[0]}, "
+            f"expected output frames: {combined_frames}."
+        )
+
+    if pixels_1.shape[0] != frames_1 or pixels_2.shape[0] != frames_2:
+        print(
+            "[DWD CONCAT] Warning: DWD frame counts differ from "
+            f"latent estimates: {pixels_1.shape[0]}/{frames_1}, "
+            f"{pixels_2.shape[0]}/{frames_2}"
+        )
+
+    # Concatenate DWD frames using the same overlap resolution
+    # strategy as the video latent.
+    combined_pixels = concat_with_overlap(
+        pixels_1,
+        pixels_2,
+        dims=4,
+        t_dim=0,
+        overlap_tokens=pixel_overlap,
+        resolve_method=video_overlap_resolve,
+    )
+
+    combined_pixels = combined_pixels.detach().to(
+        device="cpu",
+        dtype=torch.float16,
+    ).contiguous()
+
+    print(
+        f"[DWD CONCAT] Combined DWD pixels: "
+        f"{tuple(combined_pixels.shape)}, "
+        f"overlap={pixel_overlap} frames, "
+        f"resolve={video_overlap_resolve}"
+    )
+
+    return combined_pixels

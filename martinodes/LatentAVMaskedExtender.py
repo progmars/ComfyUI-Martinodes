@@ -22,7 +22,8 @@ class LatentAVMaskedExtender:
                 "keep_target_video": ("BOOLEAN", {"default": False})
             },
             "optional": {
-                "extendable_latent": ("LATENT", )
+                "extendable_latent": ("LATENT", ),
+                "vae": ("VAE", )
             }
         }
 
@@ -37,7 +38,8 @@ class LatentAVMaskedExtender:
             freeze_threshold,
             keep_target_audio=False,
             keep_target_video=False,
-            extendable_latent=None):
+            extendable_latent=None,
+            vae=None):
 
         if extendable_latent is None:
             return (self.create_target_mask(
@@ -66,7 +68,7 @@ class LatentAVMaskedExtender:
             video_overlap_tokens, audio_overlap_tokens, 
             video_fade_tokens, audio_fade_tokens,
             trim_freeze_tail, freeze_threshold,
-            keep_target_audio, keep_target_video
+            keep_target_audio, keep_target_video, vae
         )
 
 
@@ -197,7 +199,7 @@ class LatentAVMaskedExtender:
     def extend_masked(self, extendable_latent, target_av_latent, mode, video_overlap_tokens, 
                       audio_overlap_tokens, video_fade_tokens, audio_fade_tokens,
                       trim_freeze_tail, freeze_threshold, keep_target_audio=False,
-                      keep_target_video=False):
+                      keep_target_video=False, vae=None):
         
         out_av = target_av_latent.copy()
         
@@ -259,6 +261,68 @@ class LatentAVMaskedExtender:
         t_dim_a = -1
         is_prepend = mode.startswith("prepend_")
         use_tail = mode.endswith("_tail")
+
+        # ==========================================
+        # 1. OPTIONAL DWD -> VAE RE-ENCODING
+        # ==========================================
+        # DWD pixels are normalized to [-1, 1]; ComfyUI's H3 VAE.encode
+        # receives IMAGE frames in [0, 1]. Re-encode the complete old video
+        # before overlap slicing, keeping its native H3 temporal token count.
+        dwd_pixels = extendable_latent.get("dwd_pixels")
+
+        if dwd_pixels is not None:
+            if vae is None:
+                raise ValueError(
+                    "LatentAVMaskedExtender: extendable latent has DWD pixels; "
+                    "connect the MiniMax H3 video VAE to the vae input."
+                )
+            if dwd_pixels.ndim != 4 or dwd_pixels.shape[-1] != 3:
+                raise ValueError(
+                    f"LatentAVMaskedExtender: expected DWD pixels in [F,H,W,3] layout, "
+                    f"got {tuple(dwd_pixels.shape)}"
+                )
+            if old_video_tensor.ndim != 5:
+                raise ValueError(
+                    "LatentAVMaskedExtender: DWD re-encoding requires a 5D H3 video latent."
+                )
+
+            old_token_count = old_video_tensor.shape[2]
+            if old_token_count < 2 or (old_token_count - 2) % 5 != 0:
+                raise ValueError(
+                    f"LatentAVMaskedExtender: video latent temporal length {old_token_count} "
+                    "does not match the H3 5k+2 token layout."
+                )
+            expected_frames = ((old_token_count - 2) // 5) * 17 + 5
+            if dwd_pixels.shape[0] != expected_frames:
+                raise ValueError(
+                    f"LatentAVMaskedExtender: DWD has {dwd_pixels.shape[0]} frames, "
+                    f"but {old_token_count} H3 latent tokens require exactly {expected_frames} frames."
+                )
+
+            # Pass the stored DWD pixel values directly to the VAE, matching the
+            # working DWD Decode -> VAE Encode path. Do not apply an extra
+            # color-space or ImageNet normalization transform here.
+            dwd_frames = dwd_pixels.detach().to(dtype=torch.float32)
+            encoded_video = vae.encode(dwd_frames)
+            if encoded_video.ndim != 5:
+                raise ValueError(
+                    f"LatentAVMaskedExtender: VAE.encode returned {encoded_video.ndim}D data; "
+                    "expected [B,C,T,H,W]."
+                )
+            if encoded_video.shape[0] != old_video_tensor.shape[0] or encoded_video.shape[2:] != old_video_tensor.shape[2:]:
+                raise ValueError(
+                    "LatentAVMaskedExtender: DWD VAE re-encode shape "
+                    f"{tuple(encoded_video.shape)} does not match original video latent "
+                    f"{tuple(old_video_tensor.shape)}. No temporal resizing was applied."
+                )
+            old_video_tensor = encoded_video.to(
+                device=old_video_tensor.device,
+                dtype=old_video_tensor.dtype
+            )
+            print(
+                f"[LatentAVMaskedExtender] Re-encoded DWD context: "
+                f"{expected_frames} frames -> {old_token_count} latent tokens."
+            )
 
         # ==========================================
         # 1. FREEZE FRAME DETECTION & REMOVAL
@@ -470,6 +534,9 @@ class LatentAVMaskedExtender:
         
         out_av["samples"] = pack_samples(new_v, tensors_out)
         out_av["noise_mask"] = pack_samples(new_v, masks_out)
+        # The samples now describe a different latent; target-side DWD pixels
+        # are no longer fingerprint-aligned and must not travel with this output.
+        out_av.pop("dwd_pixels", None)
                 
         return (out_av, )
 
