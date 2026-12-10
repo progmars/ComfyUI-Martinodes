@@ -11,25 +11,46 @@ class LatentAVInfo:
             "required": {
                 "av_latent": ("LATENT", {}),
             },
+            "optional": {
+                "detail_tokens": (
+                    "INT",
+                    {
+                        "default": 8,
+                        "min": 1,
+                        "max": 32,
+                        "step": 1,
+                    },
+                ),
+            },
         }
 
-    RETURN_TYPES = ("LATENT", "INT", "STRING", "INT", "INT", "STRING")
-    RETURN_NAMES = ("av_latent", "frames", "video_resolution", "video_tokens", "audio_tokens", "mask_info")
-
+    RETURN_TYPES = (
+        "LATENT", "INT", "STRING", "INT", "INT", "STRING", "STRING"
+    )
+    RETURN_NAMES = (
+        "av_latent",
+        "frames",
+        "video_resolution",
+        "video_tokens",
+        "audio_tokens",
+        "mask_info",
+        "latent_stats",
+    )
+ 
     SEARCH_ALIASES = ["av latent info", "latent info", "video audio latent info"]
 
     FUNCTION = "run"
     CATEGORY = CATEGORY
     DESCRIPTION = "Displays basic info for a combined AV latent: frame count, video resolution, token counts, and mask information."
 
-    def run(self, av_latent):
+    def run(self, av_latent, detail_tokens=8):
         if av_latent is None:
-            return (av_latent, 0, "", 0, 0, "")
+            return (av_latent, 0, "", 0, 0, "", "")
 
         samples = av_latent.get("samples", None)
         if samples is None:
             raise Exception("av_latent is missing samples.")
-        
+
         tensors = unpack_samples(samples)
 
         video_tensor = tensors[0]
@@ -38,7 +59,6 @@ class LatentAVInfo:
         video_tokens = int(video_tensor.shape[t_dim_v])
 
         batch_size = video_tensor.shape[0] if video_tensor.ndim > 1 else 1
-
         latent_h = int(video_tensor.shape[-2])
         latent_w = int(video_tensor.shape[-1])
         video_resolution = f"{latent_w}x{latent_h}"
@@ -51,7 +71,7 @@ class LatentAVInfo:
 
         if video_tokens == 1:
             frames = single_token_frames
-        elif video_tokens <= min_latent_temporal_tokens: # in Minimax case, it will be the same as 1
+        elif video_tokens <= min_latent_temporal_tokens:
             frames = frame_offset
         else:
             k = (float(video_tokens) - min_latent_temporal_tokens) / frame_offset
@@ -64,15 +84,17 @@ class LatentAVInfo:
 
         # Latent mask information
         noise_mask = av_latent.get("noise_mask", None)
+
         if noise_mask is None:
             mask_info = "None"
         else:
             mask_tensors = unpack_samples(noise_mask)
-            
+
             if len(mask_tensors) == 0:
                 mask_info = "None"
             else:
                 parts = []
+
                 for idx, m in enumerate(mask_tensors):
                     if not isinstance(m, torch.Tensor):
                         parts.append(f"item_{idx}: {type(m).__name__}")
@@ -91,19 +113,192 @@ class LatentAVInfo:
 
                     min_val = round(float(m.min().item()), 3)
                     max_val = round(float(m.max().item()), 3)
-                    val_str = f"all {min_val}" if min_val == max_val else f"range: {min_val}..{max_val}"
+
+                    val_str = (
+                        f"all {min_val}"
+                        if min_val == max_val
+                        else f"range: {min_val}..{max_val}"
+                    )
+
                     region_info = self.describe_mask_regions(
                         m, label, batch_size, video_tokens, audio_tokens
                     )
-                    shape_info = self.describe_mask_shape(m, label, batch_size, video_tokens)
-                    region_str = f", regions: {region_info}" if region_info is not None else ""
-                    parts.append(f"{label}: {shape_info} ({val_str}{region_str})")
+                    shape_info = self.describe_mask_shape(
+                        m, label, batch_size, video_tokens
+                    )
+
+                    region_str = (
+                        f", regions: {region_info}"
+                        if region_info is not None
+                        else ""
+                    )
+
+                    parts.append(
+                        f"{label}: {shape_info} ({val_str}{region_str})"
+                    )
 
                 mask_info = ", ".join(parts) if parts else "None"
 
-        return (av_latent, frames, video_resolution, video_tokens, audio_tokens, mask_info)
+        # Latent statistics for debugging
+        stats_parts = []
 
+        stats_parts.append(
+            self.describe_tensor_stats(
+                video_tensor,
+                "VIDEO",
+                temporal_axis=t_dim_v,
+                detail_tokens=detail_tokens,
+            )
+        )
+
+        if len(tensors) >= 2:
+            stats_parts.append(
+                self.describe_tensor_stats(
+                    tensors[1],
+                    "AUDIO",
+                    temporal_axis=tensors[1].ndim - 1,
+                    detail_tokens=detail_tokens,
+                )
+            )
+
+        latent_stats = "\n\n".join(stats_parts)
+
+        return (
+            av_latent,
+            frames,
+            video_resolution,
+            video_tokens,
+            audio_tokens,
+            mask_info,
+            latent_stats,
+        )
+
+
+    @staticmethod
+    def describe_tensor_stats(tensor, label, temporal_axis, detail_tokens=8):
+        """
+        Reports global and per-temporal-token latent statistics.
+
+        mean/std/rms describe the latent values of each token.
+        delta_rms describes the element-wise difference from the previous token.
+        delta_ratio normalizes that difference by the average RMS of both tokens.
+        """
+
+        if not isinstance(tensor, torch.Tensor):
+            return f"{label}: unsupported tensor type {type(tensor).__name__}"
+
+        if tensor.numel() == 0:
+            return f"{label}: empty tensor"
+
+        # Move to CPU float32 for stable and comparable statistics.
+        x = tensor.detach().to(device="cpu", dtype=torch.float32)
+
+        if temporal_axis < 0:
+            temporal_axis += x.ndim
+
+        if temporal_axis < 0 or temporal_axis >= x.ndim:
+            return f"{label}: invalid temporal axis {temporal_axis}"
+
+        # [T, all other dimensions flattened]
+        x = x.movedim(temporal_axis, 0).reshape(x.shape[temporal_axis], -1)
+
+        token_count = x.shape[0]
+
+        if token_count == 0:
+            return f"{label}: no temporal tokens"
+
+        token_mean = x.mean(dim=1)
+        token_std = x.std(dim=1, unbiased=False)
+        token_rms = torch.sqrt(torch.mean(x * x, dim=1))
+
+        global_mean = float(x.mean().item())
+        global_std = float(x.std(unbiased=False).item())
+        global_rms = float(torch.sqrt(torch.mean(x * x)).item())
+
+        lines = [
+            f"{label}:",
+            f"  shape: {tuple(tensor.shape)}, dtype: {tensor.dtype}",
+            f"  temporal_axis: {temporal_axis}, tokens: {token_count}",
+            (
+                f"  global: mean={global_mean:.6f}, "
+                f"std={global_std:.6f}, rms={global_rms:.6f}"
+            ),
+        ]
+
+        if token_count > 1:
+            # Element-wise difference between consecutive temporal tokens.
+            delta = x[1:] - x[:-1]
+            delta_rms = torch.sqrt(torch.mean(delta * delta, dim=1))
+
+            # Normalize each difference by the average RMS of its two tokens.
+            scale = (token_rms[1:] + token_rms[:-1]) * 0.5
+            delta_ratio = delta_rms / scale.clamp_min(1e-12)
+
+            lines.append(
+                "  adjacent delta RMS: "
+                f"mean={delta_rms.mean().item():.6f}, "
+                f"max={delta_rms.max().item():.6f}, "
+                f"max_ratio={delta_ratio.max().item():.6f}"
+            )
+
+            # Show the largest discontinuities, useful for locating a seam.
+            top_count = min(5, delta_rms.numel())
+            top_indices = torch.topk(
+                delta_rms, k=top_count
+            ).indices.tolist()
+
+            top_indices.sort()
+
+            lines.append("  largest adjacent differences:")
+            for idx in top_indices:
+                lines.append(
+                    f"    {idx}->{idx + 1}: "
+                    f"delta_rms={delta_rms[idx].item():.6f}, "
+                    f"ratio={delta_ratio[idx].item():.6f}"
+                )
+
+        # Print first and last N tokens.
+        n = max(1, min(int(detail_tokens), 32))
+        indices = list(range(min(n, token_count)))
+
+        tail_start = max(n, token_count - n)
+        indices.extend(range(tail_start, token_count))
+        indices = sorted(set(indices))
+
+        lines.append("  per-token statistics:")
+        lines.append(
+            "    token       mean          std           rms"
+            "           delta_rms      delta_ratio"
+        )
+
+        for idx in indices:
+            if idx == 0:
+                delta_str = "       -             -"
+            else:
+                d = torch.sqrt(torch.mean((x[idx] - x[idx - 1]) ** 2))
+                scale = (token_rms[idx] + token_rms[idx - 1]) * 0.5
+                ratio = d / scale.clamp_min(1e-12)
+
+                delta_str = (
+                    f"{d.item():.6f}      {ratio.item():.6f}"
+                )
+
+            lines.append(
+                f"    {idx:5d}  "
+                f"{token_mean[idx].item():.6f}  "
+                f"{token_std[idx].item():.6f}  "
+                f"{token_rms[idx].item():.6f}  "
+                f"{delta_str}"
+            )
+
+        if token_count > 2 * n:
+            lines.append(
+                f"    ... {token_count - 2 * n} middle tokens omitted ..."
+            )
+
+        return "\n".join(lines)
     
+
     @staticmethod
     def describe_mask_shape(mask, label, batch_size, video_tokens):
         shape = mask.shape
