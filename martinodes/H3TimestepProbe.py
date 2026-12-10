@@ -88,6 +88,16 @@ def _install_forward_probe():
                 probe_id, token_index, _probe_sigma(args, kwargs),
                 native_result, uniform_result
             )
+            _LOG.warning(
+                "H3_TIMESTEP_MASK id=%s sigma=%s %s",
+                probe_id, _probe_sigma(args, kwargs),
+                _mask_diagnostics(args, kwargs)
+            )
+            _LOG.warning(
+                "H3_TIMESTEP_FULL_VIDEO id=%s %s",
+                probe_id,
+                _full_video_comparison(native_result[0], uniform_result[0])
+            )
             # Return native prediction so the sampler proceeds as usual.
             return native_result
 
@@ -190,6 +200,98 @@ def _log_comparison(probe_id, token_index, sigma, native_result, uniform_result)
     )
 
 
+def _mask_diagnostics(args, kwargs):
+    denoise_mask = args[5] if len(args) > 5 else kwargs.get("denoise_mask")
+    if denoise_mask is None:
+        return "mask=None"
+
+    if not torch.is_tensor(denoise_mask):
+        return f"mask_type={type(denoise_mask).__name__}"
+
+    mask = denoise_mask.detach().to(torch.float32)
+    raw_min = mask.min().item()
+    raw_max = mask.max().item()
+    raw_mean = mask.mean().item()
+
+    x = args[0] if len(args) > 0 else kwargs.get("x")
+    if not isinstance(x, (list, tuple)) or not x or not torch.is_tensor(x[0]):
+        return (
+            f"mask_shape={tuple(mask.shape)} mask_min={raw_min:.8g} "
+            f"mask_max={raw_max:.8g} mask_mean={raw_mean:.8g} "
+            "rows=unavailable"
+        )
+
+    video_x = x[0]
+    latent_t, lat_h, lat_w = video_x.shape[2:5]
+    try:
+        row_mask = h3_model.mask_row_values(
+            mask[0, 0], latent_t, lat_h, lat_w
+        )
+        if row_mask is None:
+            row_text = "all_generate"
+            timestep_text = "uniform_video"
+        else:
+            unique_m, counts_m = torch.unique(row_mask, return_counts=True)
+            sigma = _probe_sigma(args, kwargs)
+            timestep = float(sigma) if sigma != "unknown" else None
+            if timestep is None:
+                timestep_text = "unknown"
+            else:
+                t_v = 1.0 - timestep
+                t_pin_v = max(t_v, float(h3_model.VISUAL_COND_TIMESTEP))
+                rows_t = (1.0 - row_mask * timestep).clamp(max=t_pin_v)
+                unique_t, counts_t = torch.unique(rows_t, return_counts=True)
+                timestep_text = ",".join(
+                    f"{v.item():.6g}:{n.item()}" for v, n in zip(unique_t, counts_t)
+                )
+            row_text = ",".join(
+                f"{v.item():.6g}:{n.item()}" for v, n in zip(unique_m, counts_m)
+            )
+    except Exception as exc:
+        row_text = f"error:{type(exc).__name__}:{exc}"
+        timestep_text = "unavailable"
+
+    return (
+        f"mask_shape={tuple(mask.shape)} mask_min={raw_min:.8g} "
+        f"mask_max={raw_max:.8g} mask_mean={raw_mean:.8g} "
+        f"row_mask_values[count]=[{row_text}] "
+        f"row_timestep_values[count]=[{timestep_text}]"
+    )
+
+
+def _full_video_comparison(native_video, uniform_video):
+    if not torch.is_tensor(native_video) or not torch.is_tensor(uniform_video):
+        return "video_compare=invalid_tensor"
+    if native_video.shape != uniform_video.shape:
+        return (
+            f"video_compare=shape_mismatch native_shape={tuple(native_video.shape)} "
+            f"uniform_shape={tuple(uniform_video.shape)}"
+        )
+
+    a = native_video.detach().float()
+    b = uniform_video.detach().float()
+    finite = torch.isfinite(a) & torch.isfinite(b)
+    if not bool(finite.any()):
+        return "video_compare=no_finite_values"
+
+    av = a[finite]
+    bv = b[finite]
+    delta = bv - av
+    rel = (
+        torch.linalg.vector_norm(delta)
+        / torch.linalg.vector_norm(av).clamp_min(1e-12)
+    ).item()
+    cosine = torch.nn.functional.cosine_similarity(
+        av.reshape(1, -1), bv.reshape(1, -1), dim=1, eps=1e-12
+    ).item()
+    max_abs = delta.abs().max().item()
+    return (
+        f"video_shape={tuple(a.shape)} video_relative_l2={rel:.8g} "
+        f"video_cosine={cosine:.8g} video_max_abs={max_abs:.8g} "
+        f"video_finite={int(finite.sum().item())}/{finite.numel()}"
+    )
+
+
 def _probe_sigma(args, kwargs):
     timestep = args[1] if len(args) > 1 else kwargs.get("timestep")
     if torch.is_tensor(timestep) and timestep.numel():
@@ -222,7 +324,9 @@ class H3TimestepProbe:
         "compare_same_call runs H3 _forward twice on the exact same inputs, "
         "once with native per-row mask timesteps and once with a uniform video "
         "timestep. It logs relative L2, cosine similarity, max absolute delta, "
-        "and token statistics. The native prediction is returned to the sampler."
+        "and token statistics. It also logs the actual denoise-mask row/timestep "
+        "distribution and a full-video latent prediction comparison. The native "
+        "prediction is returned to the sampler."
     )
 
     def apply(self, model, mode="compare_same_call", token_index=7):
