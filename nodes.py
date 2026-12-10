@@ -17,6 +17,7 @@ from .martinodes.LatentAVContrast import LatentAVContrast
 from .martinodes.LatentAVAmplitudeCorrector import LatentAVAmplitudeCorrector
 from .martinodes.DWDUltraFrameSplitStrength import DWDUltraFrameSplitStrengthLoader
 from .martinodes.H3TimestepProbe import H3TimestepProbe
+from .martinodes.H3TimestepAligner import H3TimestepAligner
 from .martinodes.VideoLatentPicker import VideoLatentPicker
 from .martinodes.LatentAVSlicer import LatentAVSlicer
 from .martinodes.LatentTokenExtractor import LatentTokenExtractor
@@ -50,6 +51,7 @@ NODE_CLASS_MAPPINGS = {
     "MARLatentAVAmplitudeCorrector": LatentAVAmplitudeCorrector,
     "MARDWDUltraFrameSplitStrengthLoader": DWDUltraFrameSplitStrengthLoader,
     "MARH3TimestepProbe": H3TimestepProbe,
+    "MARH3TimestepAligner": H3TimestepAligner,
     "MARVideoLatentPicker": VideoLatentPicker,
     "MARLatentAVSlicer": LatentAVSlicer,
     "MARLatentTokenExtractor": LatentTokenExtractor,
@@ -85,6 +87,7 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "MARLatentAVAmplitudeCorrector": "Correct DWD latent amplitude",
     "MARDWDUltraFrameSplitStrengthLoader": "Load DWD UltraFrame Adapter (Split Strengths)",
     "MARH3TimestepProbe": "H3 Timestep Probe",
+    "MARH3TimestepAligner": "H3 Timestep Aligner",
     "MARVideoLatentPicker": "Pick latent from video",
     "MARLatentAVSlicer": "Slice video+audio latent",
     "MARLatentTokenExtractor": "Extract latent token",
