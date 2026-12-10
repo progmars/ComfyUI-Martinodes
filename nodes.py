@@ -15,6 +15,7 @@ from .martinodes.LatentAVCombiner import LatentAVCombiner
 from .martinodes.LatentAVSplitter import LatentAVSplitter
 from .martinodes.LatentAVContrast import LatentAVContrast
 from .martinodes.LatentAVAmplitudeCorrector import LatentAVAmplitudeCorrector
+from .martinodes.DWDUltraFrameSplitStrength import DWDUltraFrameSplitStrengthLoader, DWDUltraFrameBlendDecode
 from .martinodes.VideoLatentPicker import VideoLatentPicker
 from .martinodes.LatentAVSlicer import LatentAVSlicer
 from .martinodes.LatentTokenExtractor import LatentTokenExtractor
@@ -46,6 +47,8 @@ NODE_CLASS_MAPPINGS = {
     "MARLatentAVSplitter": LatentAVSplitter,
     "MARLatentAVContrast": LatentAVContrast,
     "MARLatentAVAmplitudeCorrector": LatentAVAmplitudeCorrector,
+    "MARDWDUltraFrameSplitStrengthLoader": DWDUltraFrameSplitStrengthLoader,
+    "MARDWDUltraFrameBlendDecode": DWDUltraFrameBlendDecode,
     "MARVideoLatentPicker": VideoLatentPicker,
     "MARLatentAVSlicer": LatentAVSlicer,
     "MARLatentTokenExtractor": LatentTokenExtractor,
@@ -79,6 +82,8 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "MARLatentAVSplitter": "Split video+audio latent",
     "MARLatentAVContrast": "Adjust video latent contrast",
     "MARLatentAVAmplitudeCorrector": "Correct DWD latent amplitude",
+    "MARDWDUltraFrameSplitStrengthLoader": "Load DWD UltraFrame Adapter (Split Strengths)",
+    "MARDWDUltraFrameBlendDecode": "Decode DWD UltraFrame (VAE Blend)",
     "MARVideoLatentPicker": "Pick latent from video",
     "MARLatentAVSlicer": "Slice video+audio latent",
     "MARLatentTokenExtractor": "Extract latent token",
