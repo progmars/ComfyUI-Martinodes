@@ -300,21 +300,43 @@ class LatentAVInfo:
 
         lines.extend([
             "",
-            "  Per-token stats (detail_tokens controls first/last token display):",
-            "    token   A_mean     A_std      A_rms      B_mean     B_std      B_rms",
+            "  Per-token stats relative to each adapter's own masked prefix",
+            "  (mean_rel=(token_mean-masked_mean)/masked_RMS; std/rms are ratios):",
+            "    token   A_mean_rel A_std_ratio A_rms_ratio   B_mean_rel B_std_ratio B_rms_ratio",
         ])
 
         for idx in indices:
             ta = a[idx]
             tb = b[idx]
+
+            mean_rel_a = (
+                ta.mean().item() - stats_a["masked_mean"]
+            ) / max(stats_a["masked_rms"], 1e-12)
+            std_ratio_a = (
+                ta.std(unbiased=False).item()
+                / max(stats_a["masked_std"], 1e-12)
+            )
+            rms_ratio_a = (
+                torch.sqrt(torch.mean(ta * ta)).item()
+                / max(stats_a["masked_rms"], 1e-12)
+            )
+
+            mean_rel_b = (
+                tb.mean().item() - stats_b["masked_mean"]
+            ) / max(stats_b["masked_rms"], 1e-12)
+            std_ratio_b = (
+                tb.std(unbiased=False).item()
+                / max(stats_b["masked_std"], 1e-12)
+            )
+            rms_ratio_b = (
+                torch.sqrt(torch.mean(tb * tb)).item()
+                / max(stats_b["masked_rms"], 1e-12)
+            )
+
             lines.append(
                 f"    {idx:5d}  "
-                f"{ta.mean().item():9.6f} "
-                f"{ta.std(unbiased=False).item():9.6f} "
-                f"{torch.sqrt(torch.mean(ta * ta)).item():9.6f} "
-                f"{tb.mean().item():9.6f} "
-                f"{tb.std(unbiased=False).item():9.6f} "
-                f"{torch.sqrt(torch.mean(tb * tb)).item():9.6f}"
+                f"{mean_rel_a:11.6f} {std_ratio_a:11.6f} {rms_ratio_a:11.6f} "
+                f"{mean_rel_b:11.6f} {std_ratio_b:11.6f} {rms_ratio_b:11.6f}"
             )
 
         if token_count > 2 * n:
