@@ -28,9 +28,7 @@ def _dwd_runtime():
         )
     package_prefix = adapter_module_name[:-len(".adapter_patch")]
     patch = importlib.import_module(adapter_module_name)
-    head = importlib.import_module(package_prefix + ".dwd_head")
     return {
-        "get_dwd_pixels": head.get_dwd_pixels,
         "ADAPTER_KEY_RULES": patch.ADAPTER_KEY_RULES,
         "DWD_HEAD_PATCHES": patch.DWD_HEAD_PATCHES,
         "install_minimax_h3_lora_keys_hook": patch.install_minimax_h3_lora_keys_hook,
@@ -153,20 +151,25 @@ class DWDUltraFrameSplitStrengthLoader:
 
         full_strength = float(full_weights_strength)
         blended_sd = {}
-        for key, value in sd.items():
-            base = model_sd[key]
-            if (
-                full_strength != 1.0
-                and key.rsplit(".", 1)[-1] in ("weight", "bias")
-                and torch.is_floating_point(value)
-                and torch.is_floating_point(base)
-            ):
-                value = torch.lerp(
-                    base.detach().to(device=value.device, dtype=torch.float32),
-                    value.to(dtype=torch.float32),
-                    full_strength,
-                ).to(dtype=base.dtype)
-            blended_sd[key] = value
+
+        # A true zero must mean NO full-weight patches. Installing the original
+        # model tensors as "set" patches is not equivalent: it still changes
+        # ComfyUI's patch application path and can interfere with other patches.
+        if full_strength > 0.0:
+            for key, value in sd.items():
+                base = model_sd[key]
+                if (
+                    full_strength != 1.0
+                    and key.rsplit(".", 1)[-1] in ("weight", "bias")
+                    and torch.is_floating_point(value)
+                    and torch.is_floating_point(base)
+                ):
+                    value = torch.lerp(
+                        base.detach().to(device=value.device, dtype=torch.float32),
+                        value.to(dtype=torch.float32),
+                        full_strength,
+                    ).to(dtype=base.dtype)
+                blended_sd[key] = value
 
         for key, value in blended_sd.items():
             if value.shape != model_sd[key].shape:
@@ -222,57 +225,3 @@ class DWDUltraFrameSplitStrengthLoader:
 
         return (patched,)
 
-
-class DWDUltraFrameBlendDecode:
-    """Blend the DWD pixel-head result with a normal H3 VAE decode."""
-
-    @classmethod
-    def INPUT_TYPES(cls):
-        return {
-            "required": {
-                "samples": ("LATENT",),
-                "vae": ("VAE",),
-                "dwd_strength": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 1.5, "step": 0.05}),
-            }
-        }
-
-    RETURN_TYPES = ("IMAGE",)
-    RETURN_NAMES = ("images",)
-    FUNCTION = "decode"
-    CATEGORY = "Martinodes/DWD"
-    DESCRIPTION = (
-        "Decode the latent with the supplied VAE and blend the stored DWD pixel-head "
-        "image over it. 0 = VAE, 1 = DWD, values above 1 extrapolate the DWD contribution."
-    )
-
-    def decode(self, samples, vae, dwd_strength=1.0):
-        rt = _dwd_runtime()
-        if samples is None or "samples" not in samples:
-            raise ValueError("DWD blend decode: input LATENT has no 'samples'.")
-
-        tensors = unpack_samples(samples["samples"])
-        if not tensors:
-            raise ValueError("DWD blend decode: no latent tensors found.")
-        video_latent = tensors[0]
-        vae_images = vae.decode(video_latent)
-        dwd_images = rt["get_dwd_pixels"](samples).to(
-            device=vae_images.device, dtype=vae_images.dtype
-        )
-
-        # DWD runtime returns [F,H,W,C]; native VAE decode usually returns
-        # [B,F,H,W,C]. Remove/add a singleton batch dimension as needed.
-        if dwd_images.ndim == 4 and vae_images.ndim == 5 and vae_images.shape[0] == 1:
-            dwd_images = dwd_images.unsqueeze(0)
-        elif dwd_images.ndim == 5 and vae_images.ndim == 4 and dwd_images.shape[0] == 1:
-            dwd_images = dwd_images[0]
-
-        if tuple(dwd_images.shape) != tuple(vae_images.shape):
-            raise ValueError(
-                "DWD/VAE decoded image shapes differ: "
-                f"DWD={tuple(dwd_images.shape)}, VAE={tuple(vae_images.shape)}. "
-                "The blend requires identical frame count and resolution."
-            )
-
-        strength = float(dwd_strength)
-        images = vae_images + (dwd_images - vae_images) * strength
-        return (images.clamp(0.0, 1.0),)
