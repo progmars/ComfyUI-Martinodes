@@ -186,9 +186,9 @@ class LatentAVInfo:
     @staticmethod
     def compare_video_latents(av_latent, reference_latent, detail_tokens=8):
         """
-        Compare video latent tokens from av_latent against reference_latent.
-        The existing detail_tokens setting controls the first/last token window.
-        Audio is intentionally excluded.
+        Compare each adapter's token 7 against its own masked prefix (tokens 0-6).
+        Absolute latent values are not compared across adapters because their
+        decoder/adapter distributions can have a systematic brightness offset.
         """
         if reference_latent is None:
             return "No reference_latent connected."
@@ -218,24 +218,51 @@ class LatentAVInfo:
                 f"reference_latent={tuple(video_b.shape)}"
             )
 
-        if video_a.numel() == 0:
-            return "Video tensors are empty."
-
         temporal_axis = 2 if video_a.ndim >= 3 else 0
-
         a = video_a.detach().to(device="cpu", dtype=torch.float32)
         b = video_b.detach().to(device="cpu", dtype=torch.float32)
 
         token_count = int(a.shape[temporal_axis])
+        if token_count < 8:
+            return (
+                f"Need at least 8 video tokens (masked prefix 0-6 and token 7); "
+                f"got {token_count}."
+            )
+
         a = a.movedim(temporal_axis, 0).reshape(token_count, -1)
         b = b.movedim(temporal_axis, 0).reshape(token_count, -1)
 
-        diff = a - b
-        abs_diff = diff.abs()
+        def region_stats(x):
+            # Pool all values from the seven-token masked prefix.
+            masked = x[:7].reshape(-1)
+            token7 = x[7]
 
-        global_diff_rms = torch.sqrt(torch.mean(diff * diff)).item()
-        global_mean_abs = abs_diff.mean().item()
-        global_max_abs = abs_diff.max().item()
+            masked_mean = masked.mean().item()
+            masked_std = masked.std(unbiased=False).item()
+            masked_rms = torch.sqrt(torch.mean(masked * masked)).item()
+
+            token_mean = token7.mean().item()
+            token_std = token7.std(unbiased=False).item()
+            token_rms = torch.sqrt(torch.mean(token7 * token7)).item()
+
+            eps = 1e-12
+            return {
+                "masked_mean": masked_mean,
+                "masked_std": masked_std,
+                "masked_rms": masked_rms,
+                "token_mean": token_mean,
+                "token_std": token_std,
+                "token_rms": token_rms,
+                "mean_delta": token_mean - masked_mean,
+                "std_delta": token_std - masked_std,
+                "rms_delta": token_rms - masked_rms,
+                "mean_delta_over_masked_rms": (token_mean - masked_mean) / max(masked_rms, eps),
+                "std_ratio": token_std / max(masked_std, eps),
+                "rms_ratio": token_rms / max(masked_rms, eps),
+            }
+
+        stats_a = region_stats(a)
+        stats_b = region_stats(b)
 
         n = max(1, min(int(detail_tokens), 32))
         indices = list(range(min(n, token_count)))
@@ -244,36 +271,50 @@ class LatentAVInfo:
         indices = sorted(set(indices))
 
         lines = [
-            "VIDEO LATENT COMPARISON (av_latent - reference_latent):",
-            f"  shape: {tuple(video_a.shape)}, temporal_axis: {temporal_axis}, tokens: {token_count}",
-            (
-                f"  global: diff_rms={global_diff_rms:.6f}, "
-                f"mean_abs_diff={global_mean_abs:.6f}, "
-                f"max_abs_diff={global_max_abs:.6f}"
-            ),
-            "  per-token comparison:",
-            "    token   A_mean     B_mean     A_std      B_std      A_rms      B_rms      diff_rms   mean_diff  max_abs",
+            "VIDEO RELATIVE TRANSITION COMPARISON:",
+            "  For each adapter independently: masked prefix tokens 0-6 vs first generated token 7.",
+            "  Absolute latent values are NOT compared between adapters.",
+            "",
+            "  Metric                              av_latent       reference_latent",
         ]
+
+        metric_labels = (
+            ("masked_mean", "masked mean"),
+            ("token_mean", "token 7 mean"),
+            ("mean_delta", "token 7 mean - masked mean"),
+            ("mean_delta_over_masked_rms", "mean delta / masked RMS"),
+            ("masked_std", "masked std"),
+            ("token_std", "token 7 std"),
+            ("std_delta", "token 7 std - masked std"),
+            ("std_ratio", "token 7 std / masked std"),
+            ("masked_rms", "masked RMS"),
+            ("token_rms", "token 7 RMS"),
+            ("rms_delta", "token 7 RMS - masked RMS"),
+            ("rms_ratio", "token 7 RMS / masked RMS"),
+        )
+
+        for key, label in metric_labels:
+            lines.append(
+                f"  {label:34s} {stats_a[key]:14.6f} {stats_b[key]:18.6f}"
+            )
+
+        lines.extend([
+            "",
+            "  Per-token stats (detail_tokens controls first/last token display):",
+            "    token   A_mean     A_std      A_rms      B_mean     B_std      B_rms",
+        ])
 
         for idx in indices:
             ta = a[idx]
             tb = b[idx]
-            td = diff[idx]
-
-            a_mean = ta.mean().item()
-            b_mean = tb.mean().item()
-            a_std = ta.std(unbiased=False).item()
-            b_std = tb.std(unbiased=False).item()
-            a_rms = torch.sqrt(torch.mean(ta * ta)).item()
-            b_rms = torch.sqrt(torch.mean(tb * tb)).item()
-            diff_rms = torch.sqrt(torch.mean(td * td)).item()
-            mean_diff = td.mean().item()
-            max_abs = abs_diff[idx].max().item()
-
             lines.append(
-                f"    {idx:5d}  {a_mean:9.6f} {b_mean:9.6f} "
-                f"{a_std:9.6f} {b_std:9.6f} {a_rms:9.6f} "
-                f"{b_rms:9.6f} {diff_rms:10.6f} {mean_diff:10.6f} {max_abs:9.6f}"
+                f"    {idx:5d}  "
+                f"{ta.mean().item():9.6f} "
+                f"{ta.std(unbiased=False).item():9.6f} "
+                f"{torch.sqrt(torch.mean(ta * ta)).item():9.6f} "
+                f"{tb.mean().item():9.6f} "
+                f"{tb.std(unbiased=False).item():9.6f} "
+                f"{torch.sqrt(torch.mean(tb * tb)).item():9.6f}"
             )
 
         if token_count > 2 * n:
@@ -282,7 +323,6 @@ class LatentAVInfo:
             )
 
         return "\n".join(lines)
-
 
     @staticmethod
     def describe_tensor_stats(tensor, label, temporal_axis, detail_tokens=8):
