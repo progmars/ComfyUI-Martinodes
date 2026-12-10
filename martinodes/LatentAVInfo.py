@@ -163,7 +163,7 @@ class LatentAVInfo:
                 )
             )
 
-        latent_stats = "\\n\\n".join(stats_parts)
+        latent_stats = "\n\n".join(stats_parts)
 
         latent_compare = self.compare_video_latents(
             av_latent,
@@ -281,7 +281,7 @@ class LatentAVInfo:
                 f"    ... {token_count - 2 * n} middle tokens omitted ..."
             )
 
-        return "\\n".join(lines)
+        return "\n".join(lines)
 
 
     @staticmethod
