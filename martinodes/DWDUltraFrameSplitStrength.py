@@ -7,35 +7,38 @@ from .latentops import unpack_samples
 
 
 def _dwd_runtime():
-    try:
-        from dwd_runtime import adapter_patch as patch
-        from dwd_runtime.dwd_head import get_dwd_pixels
-        from dwd_runtime.adapter_patch import (
-            ADAPTER_KEY_RULES,
-            DWD_HEAD_PATCHES,
-            install_minimax_h3_lora_keys_hook,
-            load_adapter_module,
-            split_adapter_state_dict,
-            convert_diffusers_to_comfyui,
-            _quantization_layer_from_key,
-            _mapped_weight_key,
-        )
-    except Exception as exc:
+    # ComfyUI loads each custom-node folder as a package with a generated name.
+    # Resolve the already-imported upstream runtime by suffix instead of assuming
+    # its folder/package name.
+    import importlib
+    import sys
+
+    adapter_module_name = next(
+        (
+            name for name in sys.modules
+            if name.endswith(".dwd_runtime.adapter_patch")
+            or name == "dwd_runtime.adapter_patch"
+        ),
+        None,
+    )
+    if adapter_module_name is None:
         raise RuntimeError(
-            "DWD UltraFrame Split Strength Loader requires the installed "
-            "ComfyUI-DWD-UltraFrame custom node (its dwd_runtime package)."
-        ) from exc
+            "DWD UltraFrame Split Strength Loader requires ComfyUI-DWD-UltraFrame "
+            "to be installed and loaded before Martinodes."
+        )
+    package_prefix = adapter_module_name[:-len(".adapter_patch")]
+    patch = importlib.import_module(adapter_module_name)
+    head = importlib.import_module(package_prefix + ".dwd_head")
     return {
-        "patch": patch,
-        "get_dwd_pixels": get_dwd_pixels,
-        "ADAPTER_KEY_RULES": ADAPTER_KEY_RULES,
-        "DWD_HEAD_PATCHES": DWD_HEAD_PATCHES,
-        "install_minimax_h3_lora_keys_hook": install_minimax_h3_lora_keys_hook,
-        "load_adapter_module": load_adapter_module,
-        "split_adapter_state_dict": split_adapter_state_dict,
-        "convert_diffusers_to_comfyui": convert_diffusers_to_comfyui,
-        "_quantization_layer_from_key": _quantization_layer_from_key,
-        "_mapped_weight_key": _mapped_weight_key,
+        "get_dwd_pixels": head.get_dwd_pixels,
+        "ADAPTER_KEY_RULES": patch.ADAPTER_KEY_RULES,
+        "DWD_HEAD_PATCHES": patch.DWD_HEAD_PATCHES,
+        "install_minimax_h3_lora_keys_hook": patch.install_minimax_h3_lora_keys_hook,
+        "load_adapter_module": patch.load_adapter_module,
+        "split_adapter_state_dict": patch.split_adapter_state_dict,
+        "convert_diffusers_to_comfyui": patch.convert_diffusers_to_comfyui,
+        "_quantization_layer_from_key": patch._quantization_layer_from_key,
+        "_mapped_weight_key": patch._mapped_weight_key,
     }
 
 
