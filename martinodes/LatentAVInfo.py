@@ -21,11 +21,12 @@ class LatentAVInfo:
                         "step": 1,
                     },
                 ),
+                "reference_latent": ("LATENT", {}),
             },
         }
 
     RETURN_TYPES = (
-        "LATENT", "INT", "STRING", "INT", "INT", "STRING", "STRING"
+        "LATENT", "INT", "STRING", "INT", "INT", "STRING", "STRING", "STRING"
     )
     RETURN_NAMES = (
         "av_latent",
@@ -35,6 +36,7 @@ class LatentAVInfo:
         "audio_tokens",
         "mask_info",
         "latent_stats",
+        "latent_compare",
     )
  
     SEARCH_ALIASES = ["av latent info", "latent info", "video audio latent info"]
@@ -43,9 +45,9 @@ class LatentAVInfo:
     CATEGORY = CATEGORY
     DESCRIPTION = "Displays basic info for a combined AV latent: frame count, video resolution, token counts, and mask information."
 
-    def run(self, av_latent, detail_tokens=8):
+    def run(self, av_latent, detail_tokens=8, reference_latent=None):
         if av_latent is None:
-            return (av_latent, 0, "", 0, 0, "", "")
+            return (av_latent, 0, "", 0, 0, "", "", "")
 
         samples = av_latent.get("samples", None)
         if samples is None:
@@ -161,7 +163,13 @@ class LatentAVInfo:
                 )
             )
 
-        latent_stats = "\n\n".join(stats_parts)
+        latent_stats = "\\n\\n".join(stats_parts)
+
+        latent_compare = self.compare_video_latents(
+            av_latent,
+            reference_latent,
+            detail_tokens=detail_tokens,
+        )
 
         return (
             av_latent,
@@ -171,7 +179,109 @@ class LatentAVInfo:
             audio_tokens,
             mask_info,
             latent_stats,
+            latent_compare,
         )
+
+
+    @staticmethod
+    def compare_video_latents(av_latent, reference_latent, detail_tokens=8):
+        """
+        Compare video latent tokens from av_latent against reference_latent.
+        The existing detail_tokens setting controls the first/last token window.
+        Audio is intentionally excluded.
+        """
+        if reference_latent is None:
+            return "No reference_latent connected."
+
+        samples_a = av_latent.get("samples") if av_latent is not None else None
+        samples_b = reference_latent.get("samples") if reference_latent is not None else None
+
+        if samples_a is None or samples_b is None:
+            return "One of the latents is missing samples."
+
+        tensors_a = unpack_samples(samples_a)
+        tensors_b = unpack_samples(samples_b)
+
+        if len(tensors_a) < 1 or len(tensors_b) < 1:
+            return "Could not unpack video tensors from both latents."
+
+        video_a = tensors_a[0]
+        video_b = tensors_b[0]
+
+        if not isinstance(video_a, torch.Tensor) or not isinstance(video_b, torch.Tensor):
+            return "Unsupported video tensor type."
+
+        if tuple(video_a.shape) != tuple(video_b.shape):
+            return (
+                "Video tensor shape mismatch: "
+                f"av_latent={tuple(video_a.shape)}, "
+                f"reference_latent={tuple(video_b.shape)}"
+            )
+
+        if video_a.numel() == 0:
+            return "Video tensors are empty."
+
+        temporal_axis = 2 if video_a.ndim >= 3 else 0
+
+        a = video_a.detach().to(device="cpu", dtype=torch.float32)
+        b = video_b.detach().to(device="cpu", dtype=torch.float32)
+
+        token_count = int(a.shape[temporal_axis])
+        a = a.movedim(temporal_axis, 0).reshape(token_count, -1)
+        b = b.movedim(temporal_axis, 0).reshape(token_count, -1)
+
+        diff = a - b
+        abs_diff = diff.abs()
+
+        global_diff_rms = torch.sqrt(torch.mean(diff * diff)).item()
+        global_mean_abs = abs_diff.mean().item()
+        global_max_abs = abs_diff.max().item()
+
+        n = max(1, min(int(detail_tokens), 32))
+        indices = list(range(min(n, token_count)))
+        tail_start = max(n, token_count - n)
+        indices.extend(range(tail_start, token_count))
+        indices = sorted(set(indices))
+
+        lines = [
+            "VIDEO LATENT COMPARISON (av_latent - reference_latent):",
+            f"  shape: {tuple(video_a.shape)}, temporal_axis: {temporal_axis}, tokens: {token_count}",
+            (
+                f"  global: diff_rms={global_diff_rms:.6f}, "
+                f"mean_abs_diff={global_mean_abs:.6f}, "
+                f"max_abs_diff={global_max_abs:.6f}"
+            ),
+            "  per-token comparison:",
+            "    token   A_mean     B_mean     A_std      B_std      A_rms      B_rms      diff_rms   mean_diff  max_abs",
+        ]
+
+        for idx in indices:
+            ta = a[idx]
+            tb = b[idx]
+            td = diff[idx]
+
+            a_mean = ta.mean().item()
+            b_mean = tb.mean().item()
+            a_std = ta.std(unbiased=False).item()
+            b_std = tb.std(unbiased=False).item()
+            a_rms = torch.sqrt(torch.mean(ta * ta)).item()
+            b_rms = torch.sqrt(torch.mean(tb * tb)).item()
+            diff_rms = torch.sqrt(torch.mean(td * td)).item()
+            mean_diff = td.mean().item()
+            max_abs = abs_diff[idx].max().item()
+
+            lines.append(
+                f"    {idx:5d}  {a_mean:9.6f} {b_mean:9.6f} "
+                f"{a_std:9.6f} {b_std:9.6f} {a_rms:9.6f} "
+                f"{b_rms:9.6f} {diff_rms:10.6f} {mean_diff:10.6f} {max_abs:9.6f}"
+            )
+
+        if token_count > 2 * n:
+            lines.append(
+                f"    ... {token_count - 2 * n} middle tokens omitted ..."
+            )
+
+        return "\\n".join(lines)
 
 
     @staticmethod
