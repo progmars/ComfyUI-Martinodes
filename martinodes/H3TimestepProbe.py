@@ -99,8 +99,8 @@ def _install_forward_probe():
             token_index = int(probe.get("token_index", 7))
             actual_sigma = _probe_sigma(args, kwargs)
             _LOG.warning(
-                "H3_TIMESTEP_COMPARE_TRIGGER id=%s target_sigma=%.8g actual_sigma=%s",
-                probe_id, target_sigma, actual_sigma
+                "H3_TIMESTEP_COMPARE_TRIGGER id=%s target_call=%d actual_sigma=%s",
+                probe_id, target_call, actual_sigma
             )
             _log_comparison(
                 probe_id, token_index, actual_sigma,
