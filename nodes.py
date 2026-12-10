@@ -14,6 +14,7 @@ from .martinodes.LatentOverlappingConcatenator import LatentOverlappingConcatena
 from .martinodes.LatentAVCombiner import LatentAVCombiner
 from .martinodes.LatentAVSplitter import LatentAVSplitter
 from .martinodes.LatentAVContrast import LatentAVContrast
+from .martinodes.LatentAVAmplitudeCorrector import LatentAVAmplitudeCorrector
 from .martinodes.VideoLatentPicker import VideoLatentPicker
 from .martinodes.LatentAVSlicer import LatentAVSlicer
 from .martinodes.LatentTokenExtractor import LatentTokenExtractor
@@ -44,6 +45,7 @@ NODE_CLASS_MAPPINGS = {
     "MARLatentAVCombiner": LatentAVCombiner,
     "MARLatentAVSplitter": LatentAVSplitter,
     "MARLatentAVContrast": LatentAVContrast,
+    "MARLatentAVAmplitudeCorrector": LatentAVAmplitudeCorrector,
     "MARVideoLatentPicker": VideoLatentPicker,
     "MARLatentAVSlicer": LatentAVSlicer,
     "MARLatentTokenExtractor": LatentTokenExtractor,
@@ -76,6 +78,7 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "MARLatentAVCombiner": "Combine video+audio latent",
     "MARLatentAVSplitter": "Split video+audio latent",
     "MARLatentAVContrast": "Adjust video latent contrast",
+    "MARLatentAVAmplitudeCorrector": "Correct DWD latent amplitude",
     "MARVideoLatentPicker": "Pick latent from video",
     "MARLatentAVSlicer": "Slice video+audio latent",
     "MARLatentTokenExtractor": "Extract latent token",
