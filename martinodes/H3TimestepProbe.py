@@ -12,6 +12,24 @@ _CAPTURE_LOCK = threading.Lock()
 _PATCHED = False
 
 
+def _replace_call_inputs(args, kwargs, transformer_options, denoise_mask):
+    """Clone call containers while reusing the exact same input tensors."""
+    call_args = list(args)
+    call_kwargs = dict(kwargs)
+
+    if len(call_args) > 3:
+        call_args[3] = transformer_options
+    else:
+        call_kwargs["transformer_options"] = transformer_options
+
+    if len(call_args) > 5:
+        call_args[5] = denoise_mask
+    else:
+        call_kwargs["denoise_mask"] = denoise_mask
+
+    return tuple(call_args), call_kwargs
+
+
 def _install_forward_probe():
     global _PATCHED
     if _PATCHED:
@@ -31,74 +49,129 @@ def _install_forward_probe():
         probe = transformer_options.get("martinodes_h3_timestep_probe")
         mode = probe.get("mode") if isinstance(probe, dict) else None
 
-        call_args = args
-        call_kwargs = kwargs
+        if mode == "compare":
+            # Both predictions use the same x/noise, sigma, context, payload,
+            # audio, and mask. Only the internal video per-row timestep differs.
+            native_options = dict(transformer_options)
+            uniform_options = dict(transformer_options)
+
+            native_args, native_kwargs = _replace_call_inputs(
+                args, kwargs, native_options,
+                args[5] if len(args) > 5 else kwargs.get("denoise_mask")
+            )
+            uniform_args, uniform_kwargs = _replace_call_inputs(
+                args, kwargs, uniform_options, None
+            )
+
+            native_result = original(self, *native_args, **native_kwargs)
+            uniform_result = original(self, *uniform_args, **uniform_kwargs)
+
+            probe_id = probe.get("id", "unknown")
+            token_index = int(probe.get("token_index", 7))
+            _log_comparison(
+                probe_id, token_index, _probe_sigma(args, kwargs),
+                native_result, uniform_result
+            )
+            # Return native prediction so the sampler proceeds as usual.
+            return native_result
+
+        call_args, call_kwargs = args, kwargs
         if mode == "uniform":
-            # Suppress per-row timestep construction inside _forward only.
-            # The outer MiniMaxH3Model.forward still applies denoise_mask to
-            # the predicted velocity, so the sampler's mask blend remains.
-            if len(args) > 5:
-                mutable = list(args)
-                mutable[5] = None
-                call_args = tuple(mutable)
-            else:
-                call_kwargs = dict(kwargs)
-                call_kwargs["denoise_mask"] = None
+            call_args, call_kwargs = _replace_call_inputs(
+                args, kwargs, dict(transformer_options), None
+            )
+        elif mode == "native":
+            call_args, call_kwargs = _replace_call_inputs(
+                args, kwargs, dict(transformer_options),
+                args[5] if len(args) > 5 else kwargs.get("denoise_mask")
+            )
 
         result = original(self, *call_args, **call_kwargs)
-
         if isinstance(probe, dict) and isinstance(result, (list, tuple)) and result:
             probe_id = probe.get("id", "unknown")
             with _CAPTURE_LOCK:
                 first_capture = probe_id not in _CAPTURED
                 if first_capture:
                     _CAPTURED.add(probe_id)
-
             if first_capture:
-                video = result[0]
-                token_index = int(probe.get("token_index", 7))
-                if not torch.is_tensor(video) or video.ndim != 5:
-                    _LOG.warning(
-                        "H3 timestep probe %s: unexpected video output %s",
-                        probe_id, type(video).__name__
-                    )
-                elif token_index < 0 or token_index >= video.shape[2]:
-                    _LOG.warning(
-                        "H3 timestep probe %s: token %d outside output temporal length %d",
-                        probe_id, token_index, video.shape[2]
-                    )
-                else:
-                    token = video[:, :, token_index].detach().float()
-                    finite = torch.isfinite(token)
-                    if bool(finite.any()):
-                        values = token[finite]
-                        mean = values.mean().item()
-                        std = values.std(unbiased=False).item()
-                        rms = values.square().mean().sqrt().item()
-                        _LOG.warning(
-                            "H3_TIMESTEP_PROBE id=%s mode=%s token=%d sigma=%s "
-                            "mean=%.8g std=%.8g rms=%.8g finite=%d/%d",
-                            probe_id,
-                            mode,
-                            token_index,
-                            _probe_sigma(args, kwargs),
-                            mean,
-                            std,
-                            rms,
-                            int(finite.sum().item()),
-                            token.numel(),
-                        )
-                    else:
-                        _LOG.warning(
-                            "H3 timestep probe %s: token %d contains no finite values",
-                            probe_id, token_index
-                        )
-
+                _log_single(probe_id, mode, int(probe.get("token_index", 7)),
+                            _probe_sigma(args, kwargs), result)
         return result
 
     cls._forward = wrapped_forward
     cls._martinodes_timestep_probe_installed = True
     _PATCHED = True
+
+
+def _token_stats(video, token_index):
+    if not torch.is_tensor(video) or video.ndim != 5:
+        return None, "unexpected video output"
+    if token_index < 0 or token_index >= video.shape[2]:
+        return None, f"token {token_index} outside temporal length {video.shape[2]}"
+
+    token = video[:, :, token_index].detach().float()
+    finite = torch.isfinite(token)
+    if not bool(finite.any()):
+        return None, "token contains no finite values"
+
+    values = token[finite]
+    return {
+        "mean": values.mean().item(),
+        "std": values.std(unbiased=False).item(),
+        "rms": values.square().mean().sqrt().item(),
+        "finite": int(finite.sum().item()),
+        "total": token.numel(),
+        "tensor": token,
+        "finite_mask": finite,
+    }, None
+
+
+def _log_single(probe_id, mode, token_index, sigma, result):
+    stats, error = _token_stats(result[0], token_index)
+    if error:
+        _LOG.warning("H3_TIMESTEP_PROBE id=%s mode=%s: %s", probe_id, mode, error)
+        return
+    _LOG.warning(
+        "H3_TIMESTEP_PROBE id=%s mode=%s token=%d sigma=%s "
+        "mean=%.8g std=%.8g rms=%.8g finite=%d/%d",
+        probe_id, mode, token_index, sigma,
+        stats["mean"], stats["std"], stats["rms"],
+        stats["finite"], stats["total"]
+    )
+
+
+def _log_comparison(probe_id, token_index, sigma, native_result, uniform_result):
+    native, error_n = _token_stats(native_result[0], token_index)
+    uniform, error_u = _token_stats(uniform_result[0], token_index)
+    if error_n or error_u:
+        _LOG.warning(
+            "H3_TIMESTEP_COMPARE id=%s token=%d native_error=%s uniform_error=%s",
+            probe_id, token_index, error_n, error_u
+        )
+        return
+
+    mask = native["finite_mask"] & uniform["finite_mask"]
+    a = native["tensor"][mask]
+    b = uniform["tensor"][mask]
+    diff = b - a
+    native_norm = torch.linalg.vector_norm(a)
+    diff_norm = torch.linalg.vector_norm(diff)
+    relative_l2 = (diff_norm / native_norm.clamp_min(1e-12)).item()
+    cosine = torch.nn.functional.cosine_similarity(
+        a.reshape(1, -1), b.reshape(1, -1), dim=1, eps=1e-12
+    ).item()
+    max_abs = diff.abs().max().item() if diff.numel() else 0.0
+
+    _LOG.warning(
+        "H3_TIMESTEP_COMPARE id=%s token=%d sigma=%s "
+        "native_std=%.8g uniform_std=%.8g relative_l2=%.8g "
+        "cosine=%.8g max_abs=%.8g native_mean=%.8g uniform_mean=%.8g "
+        "finite=%d",
+        probe_id, token_index, sigma,
+        native["std"], uniform["std"], relative_l2,
+        cosine, max_abs, native["mean"], uniform["mean"],
+        int(mask.sum().item())
+    )
 
 
 def _probe_sigma(args, kwargs):
@@ -109,14 +182,18 @@ def _probe_sigma(args, kwargs):
 
 
 class H3TimestepProbe:
-    """Clone an H3 model with a temporary timestep diagnostic and log first-call token statistics."""
+    """Compare native and uniform internal H3 video timesteps on identical inputs."""
 
     @classmethod
     def INPUT_TYPES(cls):
         return {
             "required": {
                 "model": ("MODEL",),
-                "mode": (["native_mask", "uniform_video_timestep"],),
+                "mode": ([
+                    "compare_same_call",
+                    "native_mask",
+                    "uniform_video_timestep",
+                ],),
                 "token_index": ("INT", {"default": 7, "min": 0, "max": 4096}),
             }
         }
@@ -126,13 +203,13 @@ class H3TimestepProbe:
     FUNCTION = "apply"
     CATEGORY = "Martinodes/DWD"
     DESCRIPTION = (
-        "Instruments the first H3 denoiser call and logs mean/std/RMS of one "
-        "video latent token. uniform_video_timestep suppresses the per-row "
-        "denoise-mask timestep only inside H3 _forward; the outer sampler mask "
-        "is retained. Compare native_mask and uniform_video_timestep runs."
+        "compare_same_call runs H3 _forward twice on the exact same inputs, "
+        "once with native per-row mask timesteps and once with a uniform video "
+        "timestep. It logs relative L2, cosine similarity, max absolute delta, "
+        "and token statistics. The native prediction is returned to the sampler."
     )
 
-    def apply(self, model, mode="native_mask", token_index=7):
+    def apply(self, model, mode="compare_same_call", token_index=7):
         diffusion_model = getattr(getattr(model, "model", None), "diffusion_model", None)
         if not isinstance(diffusion_model, h3_model.MiniMaxH3Model):
             raise TypeError(
@@ -141,14 +218,18 @@ class H3TimestepProbe:
             )
 
         _install_forward_probe()
-
         patched = model.clone()
-        transformer_options = patched.model_options.setdefault("transformer_options", {})
-        transformer_options = transformer_options.copy()
+        transformer_options = patched.model_options.setdefault("transformer_options", {}).copy()
         probe_id = uuid.uuid4().hex[:12]
+        mode_map = {
+            "compare_same_call": "compare",
+            "native_mask": "native",
+            "uniform_video_timestep": "uniform",
+        }
+        internal_mode = mode_map[mode]
         transformer_options["martinodes_h3_timestep_probe"] = {
             "id": probe_id,
-            "mode": "uniform" if mode == "uniform_video_timestep" else "native",
+            "mode": internal_mode,
             "token_index": int(token_index),
         }
         patched.model_options["transformer_options"] = transformer_options
