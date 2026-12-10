@@ -8,6 +8,7 @@ import comfy.ldm.minimax.model as h3_model
 
 _LOG = logging.getLogger("Martinodes.H3TimestepProbe")
 _CAPTURED = set()
+_CALL_COUNTS = {}
 _CAPTURE_LOCK = threading.Lock()
 _PATCHED = False
 
@@ -52,21 +53,26 @@ def _install_forward_probe():
         if mode == "compare":
             probe_id = probe.get("id", "unknown")
             sigma_value = _probe_sigma_value(args, kwargs)
-            target_sigma = float(probe.get("compare_at_sigma", 0.5))
+            target_call = int(probe.get("compare_call_index", 2))
             with _CAPTURE_LOCK:
-                already_compared = probe_id in _CAPTURED
+                call_number = _CALL_COUNTS.get(probe_id, 0) + 1
+                _CALL_COUNTS[probe_id] = call_number
                 should_compare = (
-                    not already_compared
-                    and sigma_value is not None
-                    and sigma_value <= target_sigma + 1e-6
+                    probe_id not in _CAPTURED and call_number == target_call
                 )
                 if should_compare:
                     _CAPTURED.add(probe_id)
 
             if not should_compare:
-                # Run normally until the first denoiser call at or below the
-                # requested sigma. After the paired comparison, all calls also
-                # run normally.
+                # Count actual MiniMaxH3Model._forward invocations, not sampler
+                # steps. This works with short distilled schedules even when
+                # no invocation reaches a chosen sigma threshold.
+                if call_number <= target_call:
+                    _LOG.warning(
+                        "H3_TIMESTEP_CALL id=%s call=%d target_call=%d sigma=%s",
+                        probe_id, call_number, target_call,
+                        f"{sigma_value:.8g}" if sigma_value is not None else "unknown"
+                    )
                 native_options = dict(transformer_options)
                 native_args, native_kwargs = _replace_call_inputs(
                     args, kwargs, native_options,
@@ -324,12 +330,12 @@ class H3TimestepProbe:
             "required": {
                 "model": ("MODEL",),
                 "mode": ([
-                    "compare_at_sigma",
+                    "compare_call_index",
                     "native_mask",
                     "uniform_video_timestep",
                 ],),
                 "token_index": ("INT", {"default": 7, "min": 0, "max": 4096}),
-                "compare_at_sigma": ("FLOAT", {"default": 0.5, "min": 0.0, "max": 1.0, "step": 0.01}),
+                "compare_call_index": ("INT", {"default": 2, "min": 1, "max": 128}),
             }
         }
 
@@ -338,14 +344,14 @@ class H3TimestepProbe:
     FUNCTION = "apply"
     CATEGORY = "Martinodes/DWD"
     DESCRIPTION = (
-        "At the first denoiser call whose sigma is at or below compare_at_sigma, "
+        "At the selected 1-based MiniMaxH3Model._forward invocation, "
         "runs H3 _forward twice on identical inputs: once with native per-row "
         "mask timesteps and once with a uniform video timestep. Logs the actual "
         "sigma, token prediction comparison, mask row/timestep distribution, "
         "and full-video comparison. The native prediction is returned."
     )
 
-    def apply(self, model, mode="compare_at_sigma", token_index=7, compare_at_sigma=0.5):
+    def apply(self, model, mode="compare_call_index", token_index=7, compare_call_index=2):
         diffusion_model = getattr(getattr(model, "model", None), "diffusion_model", None)
         if not isinstance(diffusion_model, h3_model.MiniMaxH3Model):
             raise TypeError(
@@ -358,7 +364,7 @@ class H3TimestepProbe:
         transformer_options = patched.model_options.setdefault("transformer_options", {}).copy()
         probe_id = uuid.uuid4().hex[:12]
         mode_map = {
-            "compare_at_sigma": "compare",
+            "compare_call_index": "compare",
             "native_mask": "native",
             "uniform_video_timestep": "uniform",
         }
@@ -367,12 +373,12 @@ class H3TimestepProbe:
             "id": probe_id,
             "mode": internal_mode,
             "token_index": int(token_index),
-            "compare_at_sigma": float(compare_at_sigma),
+            "compare_call_index": int(compare_call_index),
         }
         patched.model_options["transformer_options"] = transformer_options
 
         _LOG.warning(
-            "H3 timestep probe armed: id=%s mode=%s token=%d compare_at_sigma=%.8g",
-            probe_id, mode, int(token_index), float(compare_at_sigma)
+            "H3 timestep probe armed: id=%s mode=%s token=%d compare_call_index=%d",
+            probe_id, mode, int(token_index), int(compare_call_index)
         )
         return (patched, probe_id)
