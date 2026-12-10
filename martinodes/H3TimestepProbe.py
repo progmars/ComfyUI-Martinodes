@@ -50,6 +50,22 @@ def _install_forward_probe():
         mode = probe.get("mode") if isinstance(probe, dict) else None
 
         if mode == "compare":
+            probe_id = probe.get("id", "unknown")
+            with _CAPTURE_LOCK:
+                first_compare = probe_id not in _CAPTURED
+                if first_compare:
+                    _CAPTURED.add(probe_id)
+
+            if not first_compare:
+                # The expensive paired comparison is performed only once per
+                # probe/model execution. All later sampler steps run normally.
+                native_options = dict(transformer_options)
+                native_args, native_kwargs = _replace_call_inputs(
+                    args, kwargs, native_options,
+                    args[5] if len(args) > 5 else kwargs.get("denoise_mask")
+                )
+                return original(self, *native_args, **native_kwargs)
+
             # Both predictions use the same x/noise, sigma, context, payload,
             # audio, and mask. Only the internal video per-row timestep differs.
             native_options = dict(transformer_options)
