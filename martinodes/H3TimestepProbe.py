@@ -51,14 +51,22 @@ def _install_forward_probe():
 
         if mode == "compare":
             probe_id = probe.get("id", "unknown")
+            sigma_value = _probe_sigma_value(args, kwargs)
+            target_sigma = float(probe.get("compare_at_sigma", 0.5))
             with _CAPTURE_LOCK:
-                first_compare = probe_id not in _CAPTURED
-                if first_compare:
+                already_compared = probe_id in _CAPTURED
+                should_compare = (
+                    not already_compared
+                    and sigma_value is not None
+                    and sigma_value <= target_sigma + 1e-6
+                )
+                if should_compare:
                     _CAPTURED.add(probe_id)
 
-            if not first_compare:
-                # The expensive paired comparison is performed only once per
-                # probe/model execution. All later sampler steps run normally.
+            if not should_compare:
+                # Run normally until the first denoiser call at or below the
+                # requested sigma. After the paired comparison, all calls also
+                # run normally.
                 native_options = dict(transformer_options)
                 native_args, native_kwargs = _replace_call_inputs(
                     args, kwargs, native_options,
@@ -82,16 +90,19 @@ def _install_forward_probe():
             native_result = original(self, *native_args, **native_kwargs)
             uniform_result = original(self, *uniform_args, **uniform_kwargs)
 
-            probe_id = probe.get("id", "unknown")
             token_index = int(probe.get("token_index", 7))
+            actual_sigma = _probe_sigma(args, kwargs)
+            _LOG.warning(
+                "H3_TIMESTEP_COMPARE_TRIGGER id=%s target_sigma=%.8g actual_sigma=%s",
+                probe_id, target_sigma, actual_sigma
+            )
             _log_comparison(
-                probe_id, token_index, _probe_sigma(args, kwargs),
+                probe_id, token_index, actual_sigma,
                 native_result, uniform_result
             )
             _LOG.warning(
                 "H3_TIMESTEP_MASK id=%s sigma=%s %s",
-                probe_id, _probe_sigma(args, kwargs),
-                _mask_diagnostics(args, kwargs)
+                probe_id, actual_sigma, _mask_diagnostics(args, kwargs)
             )
             _LOG.warning(
                 "H3_TIMESTEP_FULL_VIDEO id=%s %s",
@@ -292,11 +303,16 @@ def _full_video_comparison(native_video, uniform_video):
     )
 
 
-def _probe_sigma(args, kwargs):
+def _probe_sigma_value(args, kwargs):
     timestep = args[1] if len(args) > 1 else kwargs.get("timestep")
     if torch.is_tensor(timestep) and timestep.numel():
-        return f"{float(timestep.flatten()[0].item()) / 1000.0:.8g}"
-    return "unknown"
+        return float(timestep.flatten()[0].item()) / 1000.0
+    return None
+
+
+def _probe_sigma(args, kwargs):
+    value = _probe_sigma_value(args, kwargs)
+    return f"{value:.8g}" if value is not None else "unknown"
 
 
 class H3TimestepProbe:
@@ -308,11 +324,12 @@ class H3TimestepProbe:
             "required": {
                 "model": ("MODEL",),
                 "mode": ([
-                    "compare_same_call",
+                    "compare_at_sigma",
                     "native_mask",
                     "uniform_video_timestep",
                 ],),
                 "token_index": ("INT", {"default": 7, "min": 0, "max": 4096}),
+                "compare_at_sigma": ("FLOAT", {"default": 0.5, "min": 0.0, "max": 1.0, "step": 0.01}),
             }
         }
 
@@ -321,15 +338,14 @@ class H3TimestepProbe:
     FUNCTION = "apply"
     CATEGORY = "Martinodes/DWD"
     DESCRIPTION = (
-        "compare_same_call runs H3 _forward twice on the exact same inputs, "
-        "once with native per-row mask timesteps and once with a uniform video "
-        "timestep. It logs relative L2, cosine similarity, max absolute delta, "
-        "and token statistics. It also logs the actual denoise-mask row/timestep "
-        "distribution and a full-video latent prediction comparison. The native "
-        "prediction is returned to the sampler."
+        "At the first denoiser call whose sigma is at or below compare_at_sigma, "
+        "runs H3 _forward twice on identical inputs: once with native per-row "
+        "mask timesteps and once with a uniform video timestep. Logs the actual "
+        "sigma, token prediction comparison, mask row/timestep distribution, "
+        "and full-video comparison. The native prediction is returned."
     )
 
-    def apply(self, model, mode="compare_same_call", token_index=7):
+    def apply(self, model, mode="compare_at_sigma", token_index=7, compare_at_sigma=0.5):
         diffusion_model = getattr(getattr(model, "model", None), "diffusion_model", None)
         if not isinstance(diffusion_model, h3_model.MiniMaxH3Model):
             raise TypeError(
@@ -342,7 +358,7 @@ class H3TimestepProbe:
         transformer_options = patched.model_options.setdefault("transformer_options", {}).copy()
         probe_id = uuid.uuid4().hex[:12]
         mode_map = {
-            "compare_same_call": "compare",
+            "compare_at_sigma": "compare",
             "native_mask": "native",
             "uniform_video_timestep": "uniform",
         }
@@ -351,11 +367,12 @@ class H3TimestepProbe:
             "id": probe_id,
             "mode": internal_mode,
             "token_index": int(token_index),
+            "compare_at_sigma": float(compare_at_sigma),
         }
         patched.model_options["transformer_options"] = transformer_options
 
         _LOG.warning(
-            "H3 timestep probe armed: id=%s mode=%s token=%d",
-            probe_id, mode, int(token_index)
+            "H3 timestep probe armed: id=%s mode=%s token=%d compare_at_sigma=%.8g",
+            probe_id, mode, int(token_index), float(compare_at_sigma)
         )
         return (patched, probe_id)
