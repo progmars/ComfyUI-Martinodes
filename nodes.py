@@ -22,6 +22,7 @@ from .martinodes.VideoLatentPicker import VideoLatentPicker
 from .martinodes.LatentAVSlicer import LatentAVSlicer
 from .martinodes.LatentTokenExtractor import LatentTokenExtractor
 from .martinodes.MinimaxH3KeyframeConditioningInjector import MinimaxH3KeyframeConditioningInjector, MinimaxH3AnyFrameConditioningInjector
+from .martinodes.MinimaxH3LatentGuideConditioningInjector import MinimaxH3LatentGuideConditioningInjector
 from .martinodes.BatchRandomPicker import BatchRandomPicker
 from .martinodes.BatchBoundPicker import BatchBoundPicker
 from .martinodes.FileLister import FileLister
@@ -57,6 +58,7 @@ NODE_CLASS_MAPPINGS = {
     "MARLatentTokenExtractor": LatentTokenExtractor,
     "MARMinimaxH3KeyframeConditioningInjector": MinimaxH3KeyframeConditioningInjector,
     "MARMinimaxH3AnyFrameConditioningInjector": MinimaxH3AnyFrameConditioningInjector,
+    "MARMinimaxH3LatentGuideConditioningInjector": MinimaxH3LatentGuideConditioningInjector,
     "MARBatchRandomPicker": BatchRandomPicker,
     "MARBatchBoundPicker": BatchBoundPicker,
     "MARFileLister": FileLister,
@@ -93,6 +95,7 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "MARLatentTokenExtractor": "Extract latent token",
     "MARMinimaxH3KeyframeConditioningInjector": "Inject first or last frame into H3 conditioning",
     "MARMinimaxH3AnyFrameConditioningInjector": "Inject any frame into H3 conditioning",
+    "MARMinimaxH3LatentGuideConditioningInjector": "Inject latent fragment into H3 conditioning",
     "MARBatchRandomPicker": "Pick random batch item",
     "MARBatchBoundPicker": "Pick first or last batch item",
     "MARFileLister": "List files in folder",
