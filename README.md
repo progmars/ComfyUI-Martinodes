@@ -170,7 +170,9 @@ The implementation requires the latest ComfyUI with [native masking PR 15375](ht
   - `video_mask_fade_seconds` and `audio_mask_fade_seconds`:  Try 0 first, as it seems the most stable. Larger values, although soften transitions and reduce occasional hard scene cuts, might introduce artifacts. Higher values of 0.5 or more might be needed for `prepend_head` mode. Use 0 for single frame image latents.
   - `keep_target_audio` and `keep_target_video` (default: `false`): Set the corresponding component's noise mask to all zeros so the sampler leaves the target audio or video stream unchanged.
   - `trim_freeze_tail` and `freeze_threshold`: Might help in cases when the latent ends with a frozen part (sometimes happens with FLF2V). WARNING: Not tested in action, so might be totally useless.
-- **Outputs**: `av_latent` with a `noise_mask` covering the preserved video and audio tails.
+- **Outputs**:
+  - `av_latent` with a `noise_mask` covering the preserved video and audio tails.
+  - `injected_av_latent`: the exact video/audio overlap fragment taken from `extendable_latent`, after trimming and alignment. This is an empty latent when `extendable_latent` is not connected.
 
 #### How to prompt
 For extending, use something like this:
