@@ -20,11 +20,12 @@ class TailAlignmentTests(unittest.TestCase):
     def test_extender_tail_keeps_start_and_trims_suffix(self):
         for mode in ("extend_tail", "prepend_tail"):
             with self.subTest(mode=mode):
-                result, = LatentAVMaskedExtender().run(
+                result, injected = LatentAVMaskedExtender().run(
                     latent(offset=100), mode, 22 / 24, 24, 0, 0, False, 0,
                     extendable_latent=latent(),
                 )
                 video, audio = result["samples"].unbind()
+                injected_video, injected_audio = injected["samples"].unbind()
                 video_mask, audio_mask = result["noise_mask"].unbind()
                 if mode == "extend_tail":
                     expected_video = list(range(5, 10)) + list(range(105, 112))
@@ -34,17 +35,30 @@ class TailAlignmentTests(unittest.TestCase):
                     expected_audio = list(range(100, 137)) + list(range(28, 56))
                 self.assertEqual(video.flatten().tolist(), expected_video)
                 self.assertEqual(audio.flatten().tolist(), expected_audio)
+                self.assertEqual(injected_video.flatten().tolist(), list(range(5, 10)))
+                self.assertEqual(injected_audio.flatten().tolist(), list(range(28, 56)))
                 self.assertEqual((video_mask == 0).sum().item(), 5)
                 self.assertEqual((audio_mask == 0).sum().item(), 28)
 
     def test_extender_head_is_unchanged(self):
-        result, = LatentAVMaskedExtender().run(
+        result, injected = LatentAVMaskedExtender().run(
             latent(offset=100), "extend_head", 22 / 24, 24, 0, 0, False, 0,
             extendable_latent=latent(),
         )
         video, audio = result["samples"].unbind()
+        injected_video, injected_audio = injected["samples"].unbind()
         self.assertEqual(video.flatten().tolist(), list(range(7)) + list(range(107, 112)))
         self.assertEqual(audio.flatten().tolist(), list(range(37)) + list(range(137, 165)))
+        self.assertEqual(injected_video.flatten().tolist(), list(range(7)))
+        self.assertEqual(injected_audio.flatten().tolist(), list(range(37)))
+
+    def test_extender_without_source_returns_empty_injected_latent(self):
+        _, injected = LatentAVMaskedExtender().run(
+            latent(), "extend_tail", 1, 24, 0, 0, False, 0,
+        )
+        video, audio = injected["samples"].unbind()
+        self.assertEqual(video.shape[2], 0)
+        self.assertEqual(audio.shape[-1], 0)
 
     def test_pairwise_concatenator_trims_before_resolving_overlap(self):
         for resolve in ("av_latent_1", "av_latent_2", "crossfade"):
@@ -75,7 +89,7 @@ class TailAlignmentTests(unittest.TestCase):
         self.assertEqual(audio.flatten()[-37:].tolist(), list(range(228, 265)))
 
     def test_minimum_tail_does_not_select_entire_source(self):
-        result, = LatentAVMaskedExtender().run(
+        result, _ = LatentAVMaskedExtender().run(
             latent(offset=100), "extend_tail", 5 / 24, 24, 0, 0, False, 0,
             extendable_latent=latent(),
         )
@@ -86,7 +100,7 @@ class TailAlignmentTests(unittest.TestCase):
     def test_extender_aligns_after_freeze_trimming(self):
         source = latent()
         source["samples"].unbind()[0][:, :, 10:] = 9
-        result, = LatentAVMaskedExtender().run(
+        result, _ = LatentAVMaskedExtender().run(
             latent(offset=100), "extend_tail", 22 / 24, 24, 0, 0, True, 0,
             extendable_latent=source,
         )
@@ -95,7 +109,7 @@ class TailAlignmentTests(unittest.TestCase):
         self.assertEqual(audio.flatten().tolist(), list(range(17, 45)) + list(range(128, 165)))
 
     def test_extender_clamps_to_short_source_before_alignment(self):
-        result, = LatentAVMaskedExtender().run(
+        result, _ = LatentAVMaskedExtender().run(
             latent(offset=100), "extend_tail", 39 / 24, 24, 0, 0, False, 0,
             extendable_latent=latent(7, 37),
         )

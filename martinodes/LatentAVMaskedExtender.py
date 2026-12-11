@@ -26,8 +26,8 @@ class LatentAVMaskedExtender:
             }
         }
 
-    RETURN_TYPES = ("LATENT", )
-    RETURN_NAMES = ("av_latent", )
+    RETURN_TYPES = ("LATENT", "LATENT")
+    RETURN_NAMES = ("av_latent", "injected_av_latent")
     FUNCTION = "run"
     CATEGORY = CATEGORY
 
@@ -40,12 +40,13 @@ class LatentAVMaskedExtender:
             extendable_latent=None):
 
         if extendable_latent is None:
-            return (self.create_target_mask(
+            masked_target = self.create_target_mask(
                 target_av_latent, mode,
                 0, 0,
                 0, 0,
                 keep_target_audio, keep_target_video
-            ), )
+            )
+            return (masked_target, self.empty_av_latent_like(target_av_latent))
 
         params = VIDEO_MODEL_PARAMS
 
@@ -68,6 +69,16 @@ class LatentAVMaskedExtender:
             trim_freeze_tail, freeze_threshold, video_fps,
             keep_target_audio, keep_target_video
         )
+
+
+    @staticmethod
+    def empty_av_latent_like(av_latent):
+        samples = av_latent["samples"]
+        video_tensor, audio_tensor = unpack_samples(samples)
+        video_time_dim = 2 if video_tensor.ndim >= 3 else 0
+        empty_video = video_tensor.narrow(video_time_dim, 0, 0)
+        empty_audio = audio_tensor.narrow(-1, 0, 0)
+        return {"samples": pack_samples(samples, [empty_video, empty_audio])}
 
 
     def create_target_mask(self, target_av_latent, mode, video_overlap_tokens,
@@ -484,8 +495,12 @@ class LatentAVMaskedExtender:
         
         out_av["samples"] = pack_samples(new_v, tensors_out)
         out_av["noise_mask"] = pack_samples(new_v, masks_out)
-                
-        return (out_av, )
+
+        injected_av = {
+            "samples": pack_samples(new_v, [overlap_v.clone(), overlap_a.clone()])
+        }
+
+        return (out_av, injected_av)
 
 
     @staticmethod
