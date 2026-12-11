@@ -52,6 +52,19 @@ def align_duration_to_tokens(seconds, video_fps, video_model_params):
     return video_tokens, audio_tokens
 
 
+def align_tail_to_tokens(video_tokens, audio_tokens, video_fps, video_model_params):
+    """Keep whole VAE chunks from the start of an already selected tail."""
+    frame_offset = video_model_params["frame_offset"]
+    frame_multi = video_model_params["frame_multi"]
+    whole_chunk_frames = (video_tokens // frame_offset) * frame_multi
+    aligned_video, aligned_audio = align_offset_to_tokens(
+        whole_chunk_frames / video_fps, video_fps, video_model_params
+    )
+    if aligned_video == video_tokens:
+        return video_tokens, audio_tokens
+    return aligned_video, min(audio_tokens, aligned_audio)
+
+
 def unpack_samples(samples):
     if isinstance(samples, comfy.nested_tensor.NestedTensor) or getattr(samples, "is_nested", False):
         return list(samples.unbind())

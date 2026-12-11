@@ -1,5 +1,5 @@
 from .shared import CATEGORY, MINIMAX_H3_PARAMS as VIDEO_MODEL_PARAMS
-from .latentops import align_duration_to_tokens, unpack_samples, pack_samples
+from .latentops import align_duration_to_tokens, align_tail_to_tokens, unpack_samples, pack_samples
 import torch
 import torch.nn.functional as F
 
@@ -65,7 +65,7 @@ class LatentAVMaskedExtender:
             extendable_latent, target_av_latent, mode,
             video_overlap_tokens, audio_overlap_tokens, 
             video_fade_tokens, audio_fade_tokens,
-            trim_freeze_tail, freeze_threshold,
+            trim_freeze_tail, freeze_threshold, video_fps,
             keep_target_audio, keep_target_video
         )
 
@@ -196,7 +196,7 @@ class LatentAVMaskedExtender:
 
     def extend_masked(self, extendable_latent, target_av_latent, mode, video_overlap_tokens, 
                       audio_overlap_tokens, video_fade_tokens, audio_fade_tokens,
-                      trim_freeze_tail, freeze_threshold, keep_target_audio=False,
+                      trim_freeze_tail, freeze_threshold, video_fps, keep_target_audio=False,
                       keep_target_video=False):
         
         out_av = target_av_latent.copy()
@@ -309,6 +309,20 @@ class LatentAVMaskedExtender:
         # Ensure we do not request more overlap than the newly trimmed tensor contains
         video_overlap_tokens = min(video_overlap_tokens, old_video_tensor.shape[t_dim_v])
         audio_overlap_tokens = min(audio_overlap_tokens, old_audio_tensor.shape[t_dim_a])
+
+        if use_tail:
+            aligned_video, aligned_audio = align_tail_to_tokens(
+                video_overlap_tokens, audio_overlap_tokens, video_fps, VIDEO_MODEL_PARAMS
+            )
+            video_trim = video_overlap_tokens - aligned_video
+            audio_trim = audio_overlap_tokens - aligned_audio
+            old_video_tensor = old_video_tensor.narrow(
+                t_dim_v, 0, old_video_tensor.shape[t_dim_v] - video_trim
+            )
+            old_audio_tensor = old_audio_tensor.narrow(
+                t_dim_a, 0, old_audio_tensor.shape[t_dim_a] - audio_trim
+            )
+            video_overlap_tokens, audio_overlap_tokens = aligned_video, aligned_audio
 
         # ==========================================
         # 2. VIDEO PROCESSING

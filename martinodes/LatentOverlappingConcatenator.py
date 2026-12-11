@@ -1,6 +1,6 @@
 import torch
 from .shared import CATEGORY, MINIMAX_H3_PARAMS as VIDEO_MODEL_PARAMS
-from .latentops import align_duration_to_tokens, unpack_samples
+from .latentops import align_duration_to_tokens, align_tail_to_tokens, unpack_samples
 
 
 class LatentOverlappingConcatenator:
@@ -191,6 +191,18 @@ def concat_av_latents(video_fps, overlap_duration_seconds, video_overlap_resolve
 
     video_overlap_tokens = min(video_overlap_tokens, video_1.shape[t_dim_v], video_2.shape[t_dim_v])
     audio_overlap_tokens = min(audio_overlap_tokens, audio_1.shape[t_dim_a], audio_2.shape[t_dim_a])
+
+    tail_audio_tokens = min(aligned_audio_overlap_tokens, audio_1.shape[t_dim_a], audio_2.shape[t_dim_a])
+    aligned_video, aligned_audio = align_tail_to_tokens(
+        video_overlap_tokens, tail_audio_tokens, video_fps, video_model_params
+    )
+    video_trim = video_overlap_tokens - aligned_video
+    audio_trim = tail_audio_tokens - aligned_audio
+    video_1 = video_1.narrow(t_dim_v, 0, video_1.shape[t_dim_v] - video_trim)
+    audio_1 = audio_1.narrow(t_dim_a, 0, audio_1.shape[t_dim_a] - audio_trim)
+    video_overlap_tokens = aligned_video
+    # List drift compensation specifies total audio removal, including the tail trim.
+    audio_overlap_tokens = max(0, audio_overlap_tokens - audio_trim)
 
     combined_v = concat_with_overlap(video_1, video_2, dims_v, t_dim_v, video_overlap_tokens, video_overlap_resolve)
     combined_a = concat_with_overlap(audio_1, audio_2, dims_a, t_dim_a, audio_overlap_tokens, audio_overlap_resolve)
