@@ -1,5 +1,5 @@
 from .shared import CATEGORY, MINIMAX_H3_PARAMS as VIDEO_MODEL_PARAMS
-from .latentops import align_duration_to_tokens, align_offset_to_tokens, unpack_samples
+from .latentops import align_time_to_full_token_block, align_time_to_token_fragment, unpack_samples
 import comfy.nested_tensor
 
 
@@ -12,8 +12,10 @@ class LatentAVSlicer:
                 "av_latent": ("LATENT", ),
                 "start_offset_seconds": ("FLOAT", {"default": 0.0, "min": 0.0, "max": 3600.0, "step": 0.1}),
                 "end_offset_seconds": ("FLOAT", {"default": 0.0, "min": 0.0, "max": 3600.0, "step": 0.1}),
+                "start_offset_from": (["start", "end"], {"default": "start"}),
                 "end_offset_from": (["end", "start"], {"default": "start"}),
                 "video_fps": ("FLOAT", {"default": 24.0, "min": 1.0, "max": 120.0, "step": 1.0}),
+                "align_full_block": ("BOOLEAN", {"default": False}),
             }
         }
 
@@ -26,31 +28,23 @@ class LatentAVSlicer:
     CATEGORY = CATEGORY
     DESCRIPTION = "Takes a slice of a video+audio latent using two time offsets aligned to the MiniMax H3 latent grid."
 
-    def run(self, av_latent, start_offset_seconds=0.0, end_offset_seconds=0.0, end_offset_from="end", video_fps=24.0, **kwargs):
-        # Support positional argument where video_fps was passed in 4th position
-        if isinstance(end_offset_from, (int, float)):
-            video_fps = float(end_offset_from)
-            end_offset_from = kwargs.get("end_offset_from", "end")
-
-        start_offset_seconds = kwargs.get("start_offset_seconds", kwargs.get("start_offset", start_offset_seconds))
-        end_offset_seconds = kwargs.get("end_offset_seconds", kwargs.get("end_offset", end_offset_seconds))
-        video_fps = kwargs.get("video_fps", video_fps)
-        end_offset_from = kwargs.get("end_offset_from", end_offset_from)
-
+    def run(self, av_latent, start_offset_seconds=0.0, end_offset_seconds=0.0, start_offset_from="start", end_offset_from="start", video_fps=24.0, align_full_block=False):
         params=VIDEO_MODEL_PARAMS
 
         out_av = self.slice_av_latent(
             params,
             av_latent=av_latent,
             start_offset_seconds=start_offset_seconds,
+            start_offset_from=start_offset_from,
             end_offset_seconds=end_offset_seconds,
             end_offset_from=end_offset_from,
-            video_fps=video_fps
+            video_fps=video_fps,
+            align_full_block=align_full_block,
         )
         return (out_av, )
 
 
-    def slice_av_latent(self, video_model_params, av_latent, start_offset_seconds=0.0, end_offset_seconds=0.0, end_offset_from="end", video_fps=24.0):
+    def slice_av_latent(self, video_model_params, av_latent, start_offset_seconds=0.0, end_offset_seconds=0.0, end_offset_from="end", video_fps=24.0, start_offset_from="start", align_full_block=False):
         if av_latent is None:
             return None
 
@@ -75,17 +69,20 @@ class LatentAVSlicer:
         t_dim_a = -1
         total_a = audio_tensor.shape[t_dim_a]
 
-        start_v, start_a = align_offset_to_tokens(start_offset_seconds, video_fps, video_model_params)
-        start_v = min(start_v, total_v)
-        if audio_tensor is not None:
+        start_v, start_a = align_time_to_token_fragment(start_offset_seconds, video_fps, video_model_params)
+        if start_offset_from == "end":
+            start_v = max(0, total_v - start_v)
+            start_a = max(0, total_a - start_a)
+        else:
+            start_v = min(start_v, total_v)
             start_a = min(start_a, total_a)
 
         if end_offset_from == "start":
-            end_v, end_a = align_duration_to_tokens(end_offset_seconds, video_fps, video_model_params)
+            end_v, end_a = align_time_to_full_token_block(end_offset_seconds, video_fps, video_model_params)
             end_v = min(end_v, total_v)
             end_a = min(end_a, total_a)
         else:  # "end"
-            end_v_trim, end_a_trim = align_offset_to_tokens(end_offset_seconds, video_fps, video_model_params)
+            end_v_trim, end_a_trim = align_time_to_token_fragment(end_offset_seconds, video_fps, video_model_params)
             end_v = max(0, total_v - end_v_trim)
             end_a = max(0, total_a - end_a_trim)
 
@@ -102,6 +99,21 @@ class LatentAVSlicer:
                 f"LatentAVSlicer: Calculated start audio token ({start_a}) is >= end audio token ({end_a}) "
                 f"(total audio tokens: {total_a}){hint}. Slicing would result in empty audio."
             )
+
+        if align_full_block:
+            fragment_tokens = video_model_params["fragment_tokens"]
+            tail_tokens = video_model_params["tail_tokens"]
+            fragments = (end_v - start_v - tail_tokens) // fragment_tokens
+            while fragments >= 0:
+                frames = fragments * video_model_params["frame_multi"] + video_model_params["frame_offset"]
+                aligned_v, aligned_a = align_time_to_full_token_block(frames / video_fps, video_fps, video_model_params)
+                if 0 < aligned_a <= end_a - start_a:
+                    break
+                fragments -= 1
+            else:
+                raise ValueError("LatentAVSlicer: Selected range is too short for a full token block with audio.")
+            end_v = start_v + aligned_v
+            end_a = start_a + aligned_a
 
         idx_v = [slice(None)] * dims_v
         idx_v[t_dim_v] = slice(start_v, end_v)

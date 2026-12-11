@@ -1,6 +1,6 @@
 import torch
 from .shared import CATEGORY, MINIMAX_H3_PARAMS as VIDEO_MODEL_PARAMS
-from .latentops import align_duration_to_tokens, align_tail_to_tokens, unpack_samples
+from .latentops import align_time_to_full_token_block, align_tail_to_tokens, unpack_samples
 
 
 class LatentOverlappingConcatenator:
@@ -116,7 +116,7 @@ class LatentListOverlappingConcatenator:
             
             # compensate ~0.08s shorter audio for every join
             # (less than 1 token, so cannot add to all joins, need to accumulate)
-            requested_video_overlap, requested_audio_overlap = align_duration_to_tokens(
+            requested_video_overlap, requested_audio_overlap = align_time_to_full_token_block(
                 overlap_duration_seconds, video_fps,  params
             )
 
@@ -172,7 +172,7 @@ def concat_av_latents(video_fps, overlap_duration_seconds, video_overlap_resolve
 
     # Convert requested overlap duration into latent token counts using the same
     # snapping rules the extender uses, so overlaps stay aligned to the model's temporal compression.
-    video_overlap_tokens, aligned_audio_overlap_tokens = align_duration_to_tokens(
+    video_overlap_tokens, aligned_audio_overlap_tokens = align_time_to_full_token_block(
         overlap_duration_seconds, video_fps, video_model_params
     )
     if audio_overlap_tokens is None:

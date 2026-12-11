@@ -1,5 +1,5 @@
 from .shared import CATEGORY, MINIMAX_H3_PARAMS as VIDEO_MODEL_PARAMS
-from .latentops import align_duration_to_tokens, align_tail_to_tokens, unpack_samples, pack_samples
+from .latentops import align_time_to_full_token_block, align_tail_to_tokens, unpack_samples, pack_samples
 import torch
 import torch.nn.functional as F
 
@@ -50,7 +50,7 @@ class LatentAVMaskedExtender:
 
         params = VIDEO_MODEL_PARAMS
 
-        video_overlap_tokens, audio_overlap_tokens = align_duration_to_tokens(overlap_duration_seconds, video_fps, params)
+        video_overlap_tokens, audio_overlap_tokens = align_time_to_full_token_block(overlap_duration_seconds, video_fps, params)
         
         # print(f"video_overlap_tokens: {video_overlap_tokens}, audio_overlap_tokens: {audio_overlap_tokens}")
 

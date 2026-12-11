@@ -45,17 +45,28 @@ class LatentAVInfo:
 
         params = VIDEO_MODEL_PARAMS
         frame_multi = params["frame_multi"]
-        frame_offset = params["frame_offset"]
+        frame_offset = params["frame_offset"] # actually more tail than offset
         min_latent_temporal_tokens = params["min_latent_temporal_tokens"]
         single_token_frames = params["single_token_frames"]
+        fragment_tokens = params["fragment_tokens"]
+        tail_tokens = params["tail_tokens"]
 
         if video_tokens == 1:
             frames = single_token_frames
-        elif video_tokens <= min_latent_temporal_tokens: # in Minimax case, it will be the same as 1
-            frames = frame_offset
+        elif video_tokens < min_latent_temporal_tokens: 
+            frames = -1 # cannot determine
         else:
-            k = (float(video_tokens) - min_latent_temporal_tokens) / frame_offset
-            frames = int(round(k * frame_multi + frame_offset))
+            # Full latent: 5*n + 2 tokens
+            if (video_tokens - tail_tokens) % fragment_tokens == 0:
+                n = (video_tokens - tail_tokens) // fragment_tokens
+                frames = frame_multi * n + frame_offset
+            # Fragment: 5*n tokens
+            elif video_tokens % fragment_tokens == 0:
+                n = video_tokens // fragment_tokens
+                frames = frame_multi * n
+            else:
+                # give up
+                frames = -1
 
         audio_tokens = 0
         if len(tensors) >= 2:

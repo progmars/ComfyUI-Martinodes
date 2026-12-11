@@ -237,10 +237,12 @@ Currently supports MiniMax H3 only, aligning start and end offsets to the model'
 
 - **Inputs**: `av_latent`
 - **Parameters**:
-  - `start_offset_seconds`: Time offset from the start of the latent (default: `0.0`).
+  - `start_offset_seconds`: Time offset for the start of the slice (default: `0.0`).
   - `end_offset_seconds`: Time offset for the end of the slice (default: `0.0`).
-  - `end_offset_from`: Whether `end_offset_seconds` is measured from the `"start"` (default) of the latent or from the `"end"` (as an absolute timestamp).
+  - `end_offset_from`: Whether `end_offset_seconds` is measured from the `"start"` (default) or backwards from the `"end"` of the latent.
   - `video_fps`: Frame rate used to calculate synchronized video and audio token lengths (default: `24.0`).
+  - `start_offset_from`: Whether `start_offset_seconds` is measured from the `"start"` (default) or backwards from the `"end"` of the latent. A zero offset from the end produces an empty slice.
+  - `align_full_block`: When enabled, keep the selected start and trim the end to the largest complete fragment-plus-tail block that fits both video and audio (default: `false`). Raises an error if even the minimum tail cannot fit.
 - **Outputs**: `av_latent`
 
 ### Extract latent token (LatentTokenExtractor)

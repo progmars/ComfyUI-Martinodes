@@ -7,6 +7,8 @@ MINIMAX_H3_PARAMS = {
     "audio_token_rate": 40,
     "frame_multi": 17,
     "frame_offset": 5,
+    "fragment_tokens": 5,
+    "tail_tokens": 2,
     "single_token_frames": 1, # possible for images
     "min_latent_temporal_tokens": 2,
     "keyframe_carrier_key": "minimax_keyframes"
