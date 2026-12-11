@@ -32,7 +32,10 @@ class MinimaxH3LatentGuideConditioningInjector:
     def run(self, conditioning, reference_av_latent, guide_av_latent, frame_index):
         if conditioning is None:
             raise ValueError("conditioning is required.")
-
+        
+        if guide_av_latent is None:
+            return (conditioning,)
+        
         target_samples = reference_av_latent.get("samples")
         guide_samples = guide_av_latent.get("samples")
         if target_samples is None or guide_samples is None:
