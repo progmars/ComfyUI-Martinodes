@@ -233,7 +233,7 @@ Adjusts the video latent's contrast while leaving audio unchanged. Contrast can 
 ### Slice video+audio latent (LatentAVSlicer)
 Takes a slice of a combined video+audio latent using two time offsets aligned to the MiniMax H3 latent grid.
 
-Currently supports MiniMax H3 only, aligning start and end offsets to the model's temporal compression rules similarly to LatentAVMaskedExtender.
+Currently supports MiniMax H3 only. The left edge is snapped to the nearest VAE-aligned offset of `17n` frames (`5n` tokens), including when measured from the end. Only the right edge is shortened to maximize the slice duration without exceeding the requested range or available video/audio.
 
 - **Inputs**: `av_latent`
 - **Parameters**:
@@ -242,7 +242,7 @@ Currently supports MiniMax H3 only, aligning start and end offsets to the model'
   - `end_offset_from`: Whether `end_offset_seconds` is measured from the `"start"` (default) or backwards from the `"end"` of the latent.
   - `video_fps`: Frame rate used to calculate synchronized video and audio token lengths (default: `24.0`).
   - `start_offset_from`: Whether `start_offset_seconds` is measured from the `"start"` (default) or backwards from the `"end"` of the latent. A zero offset from the end produces an empty slice.
-  - `align_full_block`: When enabled, keep the selected start and trim the end to the largest complete fragment-plus-tail block that fits both video and audio (default: `false`). Raises an error if even the minimum tail cannot fit.
+  - `align_full_block`: When disabled (default), take the largest whole-fragment duration (`17n` frames, `5n` tokens). When enabled, take the largest fragment-plus-tail duration (`17n + 5` frames, `5n + 2` tokens). For a 1-second range at 24 FPS, these give 17 frames (5 tokens) and 22 frames (7 tokens), respectively. The length is calculated from the aligned left edge, not by independently snapping the end timestamp. Raises an error if no fragment (or minimum tail when enabled) fits with audio.
 - **Outputs**: `av_latent`
 
 ### Extract latent token (LatentTokenExtractor)
