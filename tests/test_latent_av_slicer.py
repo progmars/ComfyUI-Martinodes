@@ -12,6 +12,27 @@ def latent(video_tokens=12, audio_tokens=65):
 
 
 class LatentAVSlicerTests(unittest.TestCase):
+    def test_one_second_tail_keeps_full_block_despite_audio_rounding(self):
+        source = latent(107, 603)
+        for end_mode, end_seconds in (("end", 0.0), ("start", 362 / 24)):
+            with self.subTest(end_mode=end_mode):
+                result, = LatentAVSlicer().run(
+                    source, 1.0, end_seconds, start_offset_from="end",
+                    end_offset_from=end_mode, video_fps=24, align_full_block=True,
+                )
+                video, audio = result["samples"]
+                self.assertEqual(video.flatten().tolist(), list(range(100, 107)))
+                self.assertEqual(audio.flatten().tolist(), list(range(567, 603)))
+
+    def test_tail_still_trims_when_audio_is_actually_missing(self):
+        result, = LatentAVSlicer().run(
+            latent(107, 602), 1.0, 0.0, start_offset_from="end",
+            end_offset_from="end", video_fps=24, align_full_block=True,
+        )
+        video, audio = result["samples"]
+        self.assertEqual(video.flatten().tolist(), list(range(100, 102)))
+        self.assertEqual(audio.flatten().tolist(), list(range(567, 575)))
+
     def test_exact_frame_boundaries_do_not_lose_a_fragment(self):
         for fps, start_frames, full_block, fragments in (
             (24, 34, False, 2), (24, 34, True, 1),
@@ -28,7 +49,7 @@ class LatentAVSlicerTests(unittest.TestCase):
                 start_token = start_frames // 17 * 5
                 video_tokens = fragments * 5 + (2 if full_block else 0)
                 self.assertEqual(video.flatten().tolist(), list(range(start_token, start_token + video_tokens)))
-                self.assertEqual(audio.shape[-1], round(frames * 40 / fps))
+                self.assertEqual(audio.shape[-1], round((start_frames + frames) * 40 / fps) - round(start_frames * 40 / fps))
 
     def test_duration_just_below_boundary_rounds_down(self):
         for full_block, frames, tokens in ((False, 34, 5), (True, 39, 7)):
@@ -55,7 +76,7 @@ class LatentAVSlicerTests(unittest.TestCase):
             torch.arange(22).reshape(1, 1, 22, 1, 1),
             torch.arange(122).reshape(1, 1, 122),
         ]}
-        for full_block, video_tokens, audio_tokens in ((False, 5, 28), (True, 7, 37)):
+        for full_block, video_tokens, audio_end in ((False, 5, 57), (True, 7, 65)):
             for end_mode, end_seconds in (("start", 50 / 24), ("end", 23 / 24)):
                 with self.subTest(full_block=full_block, end_mode=end_mode):
                     result, = LatentAVSlicer().run(
@@ -64,12 +85,12 @@ class LatentAVSlicerTests(unittest.TestCase):
                     )
                     video, audio = result["samples"]
                     self.assertEqual(video.flatten().tolist(), list(range(5, 5 + video_tokens)))
-                    self.assertEqual(audio.flatten().tolist(), list(range(28, 28 + audio_tokens)))
+                    self.assertEqual(audio.flatten().tolist(), list(range(28, audio_end)))
 
     def test_start_relative_to_end_with_both_end_modes(self):
         for end_mode, end_seconds, expected_video, expected_audio in (
-            ("end", 0, list(range(5, 10)), list(range(28, 56))),
-            ("start", 39 / 24, list(range(5, 10)), list(range(28, 56))),
+            ("end", 0, list(range(5, 10)), list(range(28, 57))),
+            ("start", 39 / 24, list(range(5, 10)), list(range(28, 57))),
         ):
             with self.subTest(end_mode=end_mode):
                 result, = LatentAVSlicer().run(
@@ -104,7 +125,7 @@ class LatentAVSlicerTests(unittest.TestCase):
         result, = LatentAVSlicer().run(latent(), 17 / 24, 0, end_offset_from="end")
         video, audio = result["samples"]
         self.assertEqual(video.flatten().tolist(), list(range(5, 10)))
-        self.assertEqual(audio.flatten().tolist(), list(range(28, 56)))
+        self.assertEqual(audio.flatten().tolist(), list(range(28, 57)))
 
     def test_legacy_offset_keywords_are_rejected(self):
         for keyword in ("start_offset", "end_offset"):

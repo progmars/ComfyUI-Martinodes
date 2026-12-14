@@ -95,8 +95,8 @@ class LatentAVSlicer:
             end_frames = min(end_offset_seconds * video_fps, total_frames)
         else:  # "end"
             end_frames = max(0, total_frames - end_offset_seconds * video_fps)
-        duration_frames = max(0, end_frames - start_frames)
-        end_a = min(total_a, start_a + int(round(duration_frames * video_model_params["audio_token_rate"] / video_fps)))
+        audio_tokens_per_frame = video_model_params["audio_token_rate"] / video_fps
+        end_a = min(total_a, int(round(end_frames * audio_tokens_per_frame)))
 
         if start_v >= total_v or start_frames >= end_frames:
             hint = " (if 'end_offset_seconds' was intended as an absolute timestamp from start, set end_offset_from='start')" if end_offset_from == "end" else ""
@@ -126,7 +126,9 @@ class LatentAVSlicer:
         align_length = align_time_to_full_token_block if align_full_block else align_time_to_token_fragment
         while fragments >= 0:
             frames = fragments * frame_multi + tail_frames
-            aligned_v, aligned_a = align_length(frames / video_fps, video_fps, video_model_params)
+            aligned_v, _ = align_length(frames / video_fps, video_fps, video_model_params)
+            # Round absolute endpoints so audio quantization cannot discard a valid video fragment.
+            aligned_a = int(round((start_frames + frames) * audio_tokens_per_frame)) - start_a
             if aligned_v > 0 and 0 < aligned_a <= end_a - start_a:
                 break
             fragments -= 1
